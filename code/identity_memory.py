@@ -1,4 +1,5 @@
 import json
+import torch
 import numpy as np
 from scipy.spatial.distance import cosine
 
@@ -38,21 +39,33 @@ def save_identity_memory(identity_memory, path="identity_memory.json"):
 # ----------------------------------------------------------------------------------------------------------------------
 # Function to update the identity memory with a new embedding
 # ----------------------------------------------------------------------------------------------------------------------
-def update_identity_memory(identity_memory, person_id, new_embedding):
-    new_embedding = np.array(new_embedding)
+def update_identity_memory(identity_memory, person_id, new_embedding, alpha=0.2):
+    if isinstance(new_embedding, list):
+        new_embedding = torch.tensor(new_embedding, dtype=torch.float32)
+    elif isinstance(new_embedding, np.ndarray):
+        new_embedding = torch.from_numpy(new_embedding).float()
+    elif isinstance(new_embedding, torch.Tensor):
+        new_embedding = new_embedding.detach().float()
+    else:
+        raise ValueError("Unsupported embedding type")
+
+    new_embedding = new_embedding.cpu()
 
     if person_id in identity_memory:
-        entry = identity_memory[person_id]
-        new_count = entry["count"] + 1
-        new_avg = (entry["embedding_avg"] * entry["count"] + new_embedding) / new_count
-        identity_memory[person_id]["embedding_avg"] = new_avg
-        identity_memory[person_id]["count"] = new_count
+        old_entry = identity_memory[person_id]
+        old_embedding = torch.tensor(old_entry["embedding_avg"], dtype=torch.float32)
+        count = old_entry["count"] + 1
+
+        fused_embedding = (1 - alpha) * old_embedding + alpha * new_embedding
+        identity_memory[person_id] = {
+            "embedding_avg": fused_embedding.detach().cpu().numpy(),
+            "count": count
+        }
     else:
         identity_memory[person_id] = {
-            "embedding_avg": new_embedding,
+            "embedding_avg": new_embedding.detach().cpu().numpy(),
             "count": 1
         }
-
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Function to find the closest identity in memory based on cosine similarity

@@ -3,9 +3,14 @@ from identity_memory import load_identity_memory, save_identity_memory, update_i
 import numpy as np
 import json
 from torch import Tensor
+from scipy.spatial.distance import cosine
+import torch.nn.functional as F
+from torchvision.ops import nms
+import torch
 
 def re_identification_auto(start_frame_id, model_yolo, model_torch, datamanager, device, max_frames=None):
     identity_memory = load_identity_memory()
+    position_memory = {}  # {id: last_box}
     frame_id = start_frame_id
     frame_count = 0
 
@@ -40,13 +45,34 @@ def re_identification_auto(start_frame_id, model_yolo, model_torch, datamanager,
         confidences = [r["confidence"] for r in results]
         embeddings = [r["embedding"] for r in results]
 
+        # Supprimer les embeddings similaires dans une même image
+        embeddings, boxes_xyxy, confidences = remove_similar_embeddings(embeddings, boxes_xyxy, confidences, threshold=0.1)
+
         # Attribution d'IDs avec mémoire
         assigned_ids = []
         next_id = max(identity_memory.keys(), default=-1) + 1
         print("Embeddings found:", len(embeddings))
-        for emb in embeddings:
-            matched_id = find_closest_identity(emb, identity_memory, similarity_threshold=0.8)
-            print("Matched ID:", matched_id)
+        for idx, emb in enumerate(embeddings):
+            matched_id = find_closest_identity(emb, identity_memory, similarity_threshold=0.5)
+
+            if matched_id is not None and matched_id in assigned_ids:
+                # Chercher l'ID le plus proche non encore assigné
+                similarities = [
+                    (id_, 1 - safe_cosine(emb, memory_emb))
+                    for id_, memory_emb in identity_memory.items()
+                    if id_ not in assigned_ids
+                ]
+                similarities = sorted(similarities, key=lambda x: -x[1])  # ordre décroissant de similarité
+                matched_id = similarities[0][0] if similarities and similarities[0][1] > 0.8 else None
+
+            # Optional: add spatial check if we have previous positions
+            if matched_id is not None and matched_id in position_memory:
+                prev_box = position_memory[matched_id]
+                curr_box = results[idx]["boxes_xyxy"]
+                spatial_dist = np.linalg.norm(np.array(curr_box)[:2] - np.array(prev_box)[:2])
+                if spatial_dist > 150:  # threshold to adjust
+                    matched_id = None  # reject if too far
+
             if matched_id is not None:
                 person_id = matched_id
                 print(f"Found existing ID {person_id} for embedding.")
@@ -54,8 +80,9 @@ def re_identification_auto(start_frame_id, model_yolo, model_torch, datamanager,
                 person_id = next_id
                 next_id += 1
                 print(f"Assigning new ID {person_id} to embedding.")
+
             assigned_ids.append(person_id)
-            update_identity_memory(identity_memory, person_id, emb)
+            update_identity_memory(identity_memory, person_id, emb, alpha=0.2)
 
         # Préparer liste personnes courante pour matching
         current_frame_persons = []
@@ -89,7 +116,11 @@ def re_identification_auto(start_frame_id, model_yolo, model_torch, datamanager,
 
         # Mettre à jour la mémoire d'identité avec les IDs harmonisés
         for emb, pid in zip(embeddings, updated_assigned_ids):
-            update_identity_memory(identity_memory, pid, emb)
+            update_identity_memory(identity_memory, pid, emb, alpha=0.2)
+
+        # Update position_memory for each person
+        for pid, box in zip(updated_assigned_ids, boxes_xyxy):
+            position_memory[pid] = box
 
         # Sauvegarder les résultats de la frame courante avec IDs mis à jour
         persons = []
@@ -132,37 +163,25 @@ def non_max_suppression(results, iou_threshold=0.5):
     if len(results) == 0:
         return []
 
-    boxes = np.array([r["boxes_xyxy"] for r in results])
-    confidences = np.array([r["confidence"] for r in results])
+    boxes = torch.tensor([r["boxes_xyxy"] for r in results], dtype=torch.float32)
+    scores = torch.tensor([r["confidence"] for r in results], dtype=torch.float32)
 
-    x1 = boxes[:, 0]
-    y1 = boxes[:, 1]
-    x2 = boxes[:, 2]
-    y2 = boxes[:, 3]
+    keep_indices = nms(boxes, scores, iou_threshold)
+    return [results[i] for i in keep_indices]
 
-    areas = (x2 - x1 + 1) * (y2 - y1 + 1)
-    order = confidences.argsort()[::-1]
 
+def remove_similar_embeddings(embeddings, boxes, confidences, threshold):
     keep = []
-    while order.size > 0:
-        i = order[0]
-        keep.append(i)
-
-        xx1 = np.maximum(x1[i], x1[order[1:]])
-        yy1 = np.maximum(y1[i], y1[order[1:]])
-        xx2 = np.minimum(x2[i], x2[order[1:]])
-        yy2 = np.minimum(y2[i], y2[order[1:]])
-
-        w = np.maximum(0.0, xx2 - xx1 + 1)
-        h = np.maximum(0.0, yy2 - yy1 + 1)
-        inter = w * h
-
-        iou = inter / (areas[i] + areas[order[1:]] - inter)
-
-        inds = np.where(iou <= iou_threshold)[0]
-        order = order[inds + 1]
-
-    return [results[i] for i in keep]
+    for i, emb1 in enumerate(embeddings):
+        is_duplicate = False
+        for j in keep:
+            emb2 = embeddings[j]
+            if cosine(emb1, emb2) < threshold:
+                is_duplicate = True
+                break
+        if not is_duplicate:
+            keep.append(i)
+    return [embeddings[i] for i in keep], [boxes[i] for i in keep], [confidences[i] for i in keep]
 
 
 def increment_frame_id(frame_id):
@@ -170,3 +189,14 @@ def increment_frame_id(frame_id):
     number = ''.join(filter(str.isdigit, frame_id))
     next_number = str(int(number) + 1).zfill(len(number))
     return prefix + next_number
+
+
+def safe_cosine(u, v):
+    u = torch.tensor(u).float().unsqueeze(0)
+    v = torch.tensor(v).float().unsqueeze(0)
+
+    if u.ndim != 1 or v.ndim != 1 or u.shape != v.shape:
+        print(f"[warning] safe_cosine: skipping pair with shapes {u.shape}, {v.shape}")
+        return 2.0  # distance maximale (équivalent à -1 de similarité)
+
+    return 1 - F.cosine_similarity(u, v).item()
