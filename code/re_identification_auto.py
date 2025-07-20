@@ -192,11 +192,20 @@ def increment_frame_id(frame_id):
 
 
 def safe_cosine(u, v):
-    u = torch.tensor(u).float().unsqueeze(0)
-    v = torch.tensor(v).float().unsqueeze(0)
+    def to_1d_array(x):
+        if isinstance(x, dict) and "embedding_avg" in x:
+            x = x["embedding_avg"]
+        if isinstance(x, Tensor):
+            x = x.detach().cpu().numpy()
+        elif isinstance(x, list):
+            x = np.array(x)
+        return np.asarray(x).squeeze().reshape(-1)
+
+    u = to_1d_array(u)
+    v = to_1d_array(v)
 
     if u.ndim != 1 or v.ndim != 1 or u.shape != v.shape:
         print(f"[warning] safe_cosine: skipping pair with shapes {u.shape}, {v.shape}")
-        return 2.0  # distance maximale (équivalent à -1 de similarité)
+        return 2.0  # distance maximale
 
-    return 1 - F.cosine_similarity(u, v).item()
+    return cosine(u, v)
