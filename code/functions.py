@@ -72,16 +72,27 @@ def extract_person_embeddings(image_path, model_yolo, model_reid, transform, dev
 # ----------------------------------------------------------------------------------------------------------------------
 # Save embeddings and associated data to JSON
 # ----------------------------------------------------------------------------------------------------------------------
-def save_embeddings_to_json(frame_id, boxes, embeddings, confidences, output_path, ids):
+def save_embeddings_to_json(frame_id, updated_results, output_path):
     persons = []
-    for box, emb, conf, pid in zip(boxes, embeddings, confidences, ids):
-        person = {
+    for person in updated_results:
+        box = person.get("boxes_xyxy")
+        emb = person.get("embedding")
+        conf = person.get("confidence")
+        pid = person.get("person_id", person.get("id", None))  # accepte "person_id" ou "id"
+
+        # Conversion embedding en liste si c'est un tensor ou np.ndarray
+        if hasattr(emb, "tolist"):
+            emb_list = emb.tolist()
+        else:
+            emb_list = emb
+
+        person_dict = {
             "id": pid,
             "boxes_xyxy": box,
-            "embedding": emb.tolist() if isinstance(emb, np.ndarray) else emb,
+            "embedding": emb_list,
             "confidence": conf
         }
-        persons.append(person)
+        persons.append(person_dict)
 
     data = {
         "image": frame_id,
