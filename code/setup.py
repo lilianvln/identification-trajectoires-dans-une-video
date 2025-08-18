@@ -128,14 +128,17 @@ def check_project_structure():
     # Fichiers requis
     required_files = [
         'main.py',
+        'menu.py',
+        'models.py',
+        'person_reid_system.py',
+        'video_detection_player.py',
     ]
 
     # Fichiers optionnels mais utiles
     optional_files = [
-        'models.py',
-        'person_reid_system.py',
         'config.json',
         'requirements.txt'
+        'README.md',
     ]
 
     missing_required = []
@@ -238,14 +241,18 @@ def show_usage_guide():
     print("   python main.py --images_dir /path/to/images --save_visualizations")
 
     print("\n5. SCRIPT INTERACTIF:")
-    print("   python run_tracking.py")
+    print("   python menu.py")
 
     print("\n📁 STRUCTURE DES RÉSULTATS:")
     print("   results/")
-    print("   ├── detections/           # Détections par frame (JSON)")
-    print("   ├── trajectories.json     # Trajectoires pour visualisation")
-    print("   ├── visualizations/       # Images avec bounding boxes")
-    print("   └── statistics.json       # Statistiques du traitement")
+    print("   ├── images_name")
+    print("       ├── detections/               # Détections par frame (JSON)")
+    print("       ├── identity_memory.json      # Mémoire d'identité")
+    print("       ├── person_tracking.json      # Résumé des détections")
+    print("       ├── statistics.json           # Statistiques de suivi")
+    print("       ├── trajectories.json         # Trajectoires pour visualisation")
+    print("       └── trajectories.json.backup  # Trajectoires sauvegardées")
+    print("       ├── tracking_video.mp4        # Vidéo traitée")
 
     print("\n💡 CONSEILS:")
     print("   • Commencez avec --max_frames 10 pour tester")
