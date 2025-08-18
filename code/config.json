@@ -1,0 +1,32 @@
+{
+  "yolo_weights": "yolo11x.pt",
+  "device": "cpu",
+  "conf_threshold": 0.3,
+  "nms_threshold": 0.45,
+  "similarity_threshold": 0.8,
+  "memory_path": "identity_memory.json",
+  "model_preset": "standard",
+  "trail_length": 30,
+  "fps": 15,
+  "visualization": {
+    "show_trails": true,
+    "show_bboxes": true,
+    "show_ids": true,
+    "save_steps": false
+  },
+  "reid_model": {
+    "dataset": "market1501",
+    "model_name": "resnet50",
+    "image_height": 256,
+    "image_width": 128
+  },
+  "kalman_filter": {
+    "max_gap": 3,
+    "process_noise": 1.0,
+    "measurement_noise": 10.0
+  },
+  "logging": {
+    "level": "INFO",
+    "file": "person_tracking.log"
+  }
+}

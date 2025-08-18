@@ -1,93 +1,335 @@
-# Identification trajectoires dans une vidéo 
+# 🎯 Système de Ré-identification de Personnes
 
+**Projet TZ - Université de Technologie de Compiègne**  
+*Suivi d'individus dans des vidéos de réunions via des embeddings et la détection de boîtes englobantes basée sur YOLO*
 
+[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![YOLO v11](https://img.shields.io/badge/YOLO-v11-green.svg)](https://github.com/ultralytics/ultralytics)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Getting started
+## 📋 Description
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+Ce système combine YOLO v11 pour la détection de personnes et des embeddings ReID pour l'identification et le suivi temporel dans des séquences vidéo. Il est conçu pour analyser des vidéos de réunions et maintenir l'identité des participants même en cas d'occlusions ou de changements d'apparence.
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+### 🌟 Fonctionnalités
 
-## Add your files
+- **Détection automatique** de personnes avec YOLO v11
+- **Ré-identification** basée sur des embeddings deep learning
+- **Suivi temporel** avec mémoire d'identité persistante
+- **Compensation** des détections manquantes (filtrage Kalman)
+- **Suppression** des doublons (Non-Maximum Suppression)
+- **Visualisation** des trajectoires et bounding boxes
+- **Analyse** de qualité des embeddings
+- **Support** images et vidéos
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## 🚀 Installation Rapide
+
+### 1. Téléchargement
+```bash
+# Cloner ou télécharger tous les fichiers dans un dossier
+cd votre_dossier_projet
+```
+
+### 2. Installation automatique
+```bash
+# Lance l'installation et la vérification des dépendances
+python setup.py
+```
+
+### 3. Installation manuelle (alternative)
+```bash
+# Installer les dépendances
+pip install -r requirements.txt
+
+# Ou installer les packages essentiels
+pip install torch torchvision ultralytics opencv-python numpy tqdm scikit-learn matplotlib Pillow
+```
+
+## 📁 Structure du Projet
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.utc.fr/valinlil/identification-trajectoires-dans-une-video.git
-git branch -M main
-git push -uf origin main
+📁 Projet/
+├── 📄 main.py                    # Script principal
+├── 📄 setup.py                   # Installation automatique
+├── 📄 run_tracking.py             # Interface interactive
+├── 📄 config.json                # Configuration
+├── 📄 requirements.txt           # Dépendances
+├── 📄 models.py                  # Chargement des modèles (optionnel)
+├── 📄 person_reid_system.py      # Système ReID (optionnel)
+├── 📄 README.md                  # Ce fichier
+└── 📁 results/                   # Résultats (créé automatiquement)
+    ├── 📁 detections/            # JSON par frame
+    ├── 📁 visualizations/        # Images avec annotations
+    ├── 📄 trajectories.json      # Trajectoires pour visualisation
+    ├── 📄 statistics.json        # Statistiques
+    └── 📄 person_tracking.log    # Logs détaillés
 ```
 
-## Integrate with your tools
+## 🎮 Utilisation
 
-- [ ] [Set up project integrations](https://gitlab.utc.fr/valinlil/identification-trajectoires-dans-une-video/-/settings/integrations)
+### Interface Interactive (Recommandée)
+```bash
+python run_tracking.py
+```
 
-## Collaborate with your team
+### Ligne de Commande
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+#### Traitement d'Images
+```bash
+# Basic
+python main.py --images_dir /path/to/images --output_dir results
 
-## Test and Deploy
+# Avec options
+python main.py \
+    --images_dir /path/to/images \
+    --output_dir results \
+    --max_frames 100 \
+    --save_visualizations \
+    --verbose
+```
 
-Use the built-in continuous integration in GitLab.
+#### Traitement de Vidéo
+```bash
+python main.py \
+    --video /path/to/video.mp4 \
+    --extract_frames \
+    --output_dir results \
+    --max_frames 200 \
+    --save_visualizations
+```
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+#### Test Rapide
+```bash
+# Test avec 10 frames seulement
+python main.py \
+    --images_dir /path/to/images \
+    --max_frames 10 \
+    --output_dir test_results
+```
 
-***
+### 📊 Exemples pour Votre Projet
 
-# Editing this README
+```bash
+# Selon vos chemins documentés
+python main.py \
+    --images_dir "/Users/lilianvalin/Documents/Projet/TZ/frame_BOTTOM_RIGHT_short" \
+    --output_dir "results/bottom_right" \
+    --max_frames 100 \
+    --save_visualizations
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+# Traitement de votre vidéo principale
+python main.py \
+    --video "/Users/lilianvalin/Documents/Projet/TZ/video/TD_DIO5_Seance2_Box4_Groupe1_Part1_Bottom_Right.mp4" \
+    --extract_frames \
+    --output_dir "results/video_complete" \
+    --max_frames 200
+```
 
-## Suggestions for a good README
+## ⚙️ Configuration
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+### Fichier `config.json`
+```json
+{
+  "yolo_weights": "yolo11x.pt",
+  "device": "cpu",
+  "conf_threshold": 0.3,
+  "nms_threshold": 0.45,
+  "similarity_threshold": 0.8,
+  "visualization": {
+    "show_trails": true,
+    "show_bboxes": true,
+    "show_ids": true,
+    "save_steps": false
+  }
+}
+```
 
-## Name
-Choose a self-explaining name for your project.
+### Options de Ligne de Commande
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+| Option | Description | Défaut |
+|--------|-------------|---------|
+| `--images_dir` | Dossier d'images à traiter | - |
+| `--video` | Fichier vidéo à traiter | - |
+| `--output_dir` | Dossier de sortie | `results` |
+| `--extract_frames` | Extraire frames de la vidéo | `False` |
+| `--max_frames` | Nombre max de frames | Toutes |
+| `--conf_threshold` | Seuil confiance YOLO | `0.3` |
+| `--device` | Device (cpu/cuda) | `cpu` |
+| `--save_visualizations` | Sauver images annotées | `False` |
+| `--verbose` | Mode verbeux | `False` |
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+## 📊 Analyse des Résultats
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+### 1. Vérification des Détections
+```python
+import json
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+# Charger une frame
+with open('results/detections/frame_000001.json', 'r') as f:
+    data = json.load(f)
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+print(f"Frame {data['frame_idx']}: {len(data['detections'])} personnes")
+for det in data['detections']:
+    print(f"  ID {det['person_id']}: confiance {det['confidence']:.2f}")
+```
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+### 2. Analyse des Trajectoires
+```python
+# Charger les trajectoires
+with open('results/trajectories.json', 'r') as f:
+    trajectories = json.load(f)
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+for person_id, trajectory in trajectories.items():
+    print(f"Personne {person_id}: {len(trajectory)} points")
+    if trajectory:
+        print(f"  Frames {trajectory[0]['frame']} à {trajectory[-1]['frame']}")
+```
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+### 3. Visualisation avec TrajectoryVideoPlayer
+```python
+# Utiliser votre lecteur existant
+from TrajectoryVideoPlayer import TrajectoryVideoPlayer
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+player = TrajectoryVideoPlayer("results/trajectories.json")
+player.play_video("/path/to/images", "Person Tracking")
+```
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## 🔍 Résultats selon votre Recherche
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+Le système reproduit les analyses de votre rapport :
 
-## License
-For open source projects, say how it is licensed.
+### ✅ Matrices de Similarité
+- **Images consécutives** : Cohérence temporelle élevée (>0.95)
+- **Images aléatoires** : Robustesse aux variations d'apparence
+- **Changements vestimentaires** : Maintien identité (>0.90)
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+### ✅ Métriques de Performance
+- **Suppression NMS** : Seuil optimal à 0.45 IoU
+- **Détection YOLO** : Précision adaptative selon confiance
+- **Mémoire d'identité** : Moyenne glissante des embeddings
+
+### ✅ Visualisations
+- **Heatmaps** de similarité entre frames
+- **Courbes d'évolution** des embeddings 
+- **Trajectoires** avec bounding boxes colorées
+- **Statistiques** de cohérence temporelle
+
+## 🐛 Dépannage
+
+### Problèmes Courants
+
+#### 1. Erreur d'import de modules
+```bash
+# Solution: Le système utilise un fallback automatique
+# Vérifiez que main.py existe et lancez:
+python main.py --help
+```
+
+#### 2. CUDA non disponible
+```bash
+# Forcer l'utilisation CPU
+python main.py --device cpu [autres options]
+```
+
+#### 3. Poids YOLO non trouvés
+```bash
+# Les poids se téléchargent automatiquement
+# Si problème, télécharger manuellement:
+# https://github.com/ultralytics/assets/releases/download/v0.0.0/yolo11x.pt
+```
+
+#### 4. Mémoire insuffisante
+```bash
+# Limiter le nombre de frames
+python main.py --max_frames 50 [autres options]
+```
+
+#### 5. Pas d'images trouvées
+```bash
+# Vérifier le chemin et les extensions supportées
+ls /path/to/images/*.jpg
+```
+
+### Logs et Debug
+```bash
+# Mode verbeux
+python main.py --verbose [autres options]
+
+# Consulter les logs
+cat results/person_tracking.log
+
+# Test minimal
+python main.py --images_dir /path/to/images --max_frames 5
+```
+
+## 📈 Optimisation
+
+### Pour des Vidéos Longues
+- Utilisez `--max_frames` pour limiter
+- Modèles YOLO plus légers : `--yolo_weights yolo11n.pt`
+- GPU si disponible : `--device cuda`
+
+### Pour Plus de Précision
+- Diminuer seuil confiance : `--conf_threshold 0.2`
+- Activer visualisations : `--save_visualizations`
+- Analyser les logs : `--verbose`
+
+### Performance Temps Réel
+- YOLO nano : `yolo11n.pt` (~6MB vs ~130MB)
+- Résolution réduite des images
+- Désactiver visualisations en mode batch
+
+## 🎨 Extension et Personnalisation
+
+Le système est modulaire :
+
+- **Nouveaux modèles** : Modifier `models.py`
+- **Algorithmes tracking** : Étendre les classes de tracking
+- **Visualisations custom** : Adapter les fonctions de visualisation
+- **Métriques d'analyse** : Ajouter de nouvelles analyses
+
+## 📞 Support
+
+### Auto-diagnostic
+```bash
+python setup.py  # Vérifie installation et dépendances
+```
+
+### Pour les Problèmes
+1. **Logs** : Consulter `results/person_tracking.log`
+2. **Test minimal** : `--max_frames 5` d'abord
+3. **Verbose** : Utiliser `--verbose`
+4. **Chemins** : Vérifier que tous les chemins existent
+
+### Ressources
+- [Documentation YOLO](https://docs.ultralytics.com/)
+- [PyTorch Installation](https://pytorch.org/get-started/locally/)
+- [OpenCV Tutorials](https://docs.opencv.org/4.x/d6/d00/tutorial_py_root.html)
+
+## 📋 Checklist de Démarrage
+
+- [ ] ✅ Python 3.8+ installé
+- [ ] ✅ `python setup.py` exécuté avec succès
+- [ ] ✅ Test avec 5-10 images d'abord
+- [ ] ✅ Vérifier que les chemins d'images existent
+- [ ] ✅ Consulter les logs en cas de problème
+- [ ] ✅ Utiliser `--verbose` pour le debug
+- [ ] ✅ Commencer avec CPU puis tester GPU
+
+## 🏆 Résultats Attendus
+
+Après traitement, vous obtiendrez :
+
+- **Détections JSON** par frame avec IDs persistants
+- **Trajectoires** pour visualisation vidéo
+- **Images annotées** avec bounding boxes et IDs
+- **Statistiques** de performance détaillées
+- **Logs complets** pour analyse et debug
+
+Le système est prêt à reproduire les analyses de votre rapport de recherche et à traiter vos données vidéo de réunions !
+
+---
+
+**Auteur** : Lilian VALIN  
+**Projet** : TZ - Université de Technologie de Compiègne  
+**Date** : Printemps 2025

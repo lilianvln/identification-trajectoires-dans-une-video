@@ -1,0 +1,53 @@
+# Système de Ré-identification de Personnes
+# Requirements pour le projet TZ - Université de Technologie de Compiègne
+
+# Deep Learning et Computer Vision
+torch>=1.12.0
+torchvision>=0.13.0
+ultralytics>=8.0.0
+torchreid>=1.4.0
+
+# Traitement d'images et vidéos
+opencv-python>=4.6.0
+Pillow>=9.0.0
+
+# Calcul scientifique et données
+numpy>=1.21.0
+pandas>=1.4.0
+scipy>=1.8.0
+scikit-learn>=1.1.0
+
+# Visualisation
+matplotlib>=3.5.0
+seaborn>=0.11.0
+
+# Filtrage et tracking
+filterpy>=1.4.5
+
+# Interface et utilitaires
+tqdm>=4.64.0
+pathlib2>=2.3.7
+
+# JSON et configuration
+pyyaml>=6.0
+
+# Logging avancé (optionnel)
+colorlog>=6.6.0
+
+# Pour la compatibilité des transformations d'images
+albumentations>=1.2.0
+
+# Pour l'analyse statistique avancée (optionnel)
+plotly>=5.0.0
+
+# Pour la création de vidéos (optionnel)
+imageio>=2.19.0
+imageio-ffmpeg>=0.4.7
+
+# Development et testing (optionnel)
+pytest>=7.0.0
+black>=22.0.0
+flake8>=4.0.0
+
+# Note: Certaines versions peuvent varier selon votre système
+# Installez avec: pip install -r requirements.txt
