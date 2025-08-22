@@ -10,18 +10,15 @@ Project: Suivi d'individus dans des vidéos de réunions
 
 import json
 import os
-import cv2
 import torch
 import time
+import warnings
 import numpy as np
-import shutil
-from pathlib import Path
 from PIL import Image
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Optional
 from sklearn.metrics.pairwise import cosine_similarity
 from torchvision.ops import nms
 from collections import defaultdict
-import warnings
 
 warnings.filterwarnings('ignore')
 
@@ -210,7 +207,7 @@ class PersonTrackingSystem:
             return []
 
         # Étape 2: Filtre de Kalman (compensation personnes manquantes)
-        detections = self._apply_kalman_filter(detections, frame_idx)
+        detections = self._apply_kalman_filter(detections)
 
         # Étape 3: Non-Maximum Suppression
         print("   🔧 Double NMS...")
@@ -327,7 +324,7 @@ class PersonTrackingSystem:
         print(f"      ✅ {len(detections)} détections YOLO")
         return detections
 
-    def _apply_kalman_filter(self, detections: List[Dict], frame_idx: int) -> List[Dict]:
+    def _apply_kalman_filter(self, detections: List[Dict]) -> List[Dict]:
         """
         Étape 2 - Application du filtre de Kalman.
         """
@@ -604,64 +601,6 @@ class PersonTrackingSystem:
 
         return already_identified + assigned_detections
 
-    def _get_recent_positions(self) -> Dict[int, List[float]]:
-        """Récupère les positions récentes (dernières frames)"""
-        recent_positions = {}
-
-        # Positions de la frame précédente
-        if self.previous_frame_data:
-            for det in self.previous_frame_data:
-                if 'person_id' in det:
-                    recent_positions[det['person_id']] = det['center']
-
-        # Positions des dernières frames dans l'historique
-        for frame_data in self.frame_history[-3:]:  # 3 dernières frames
-            for det in frame_data['detections']:
-                if 'person_id' in det:
-                    recent_positions[det['person_id']] = det['center']
-
-        return recent_positions
-
-    def _find_nearby_recent_id(self, center: List[float], recent_positions: Dict, max_distance: float = 150) -> Optional[int]:
-        """Trouve un ID récent proche de cette position"""
-        min_distance = float('inf')
-        closest_id = None
-
-        for person_id, recent_center in recent_positions.items():
-            distance = np.sqrt((center[0] - recent_center[0]) ** 2 +
-                               (center[1] - recent_center[1]) ** 2)
-            if distance < min_distance and distance <= max_distance:
-                min_distance = distance
-                closest_id = person_id
-
-        return closest_id
-
-    def _get_best_similarity(self, person_id: int, embedding: np.ndarray) -> float:
-        """Calcule la meilleure similarité pour un ID donné"""
-        person_id_str = str(person_id)
-        best_similarity = 0
-
-        # Mémoire d'identité
-        if person_id_str in self.identity_memory:
-            memory_embedding = np.array(self.identity_memory[person_id_str]['embedding_avg'])
-            try:
-                similarity = cosine_similarity([embedding], [memory_embedding])[0][0]
-                best_similarity = max(best_similarity, similarity)
-            except:
-                pass
-
-        # Frame précédente
-        if self.previous_frame_data:
-            for prev_det in self.previous_frame_data:
-                if prev_det.get('person_id') == person_id:
-                    try:
-                        similarity = cosine_similarity([embedding], [prev_det['embedding']])[0][0]
-                        best_similarity = max(best_similarity, similarity)
-                    except:
-                        pass
-
-        return best_similarity
-
     # functions loading
     def _load_identity_memory(self) -> Dict:
         """Charge la mémoire d'identité depuis le fichier JSON."""
@@ -824,6 +763,65 @@ class PersonTrackingSystem:
                 return [np.random.randn(512) for _ in crops]
         else:
             return [np.random.randn(512) for _ in crops]
+
+    def _get_recent_positions(self) -> Dict[int, List[float]]:
+        """Récupère les positions récentes (dernières frames)"""
+        recent_positions = {}
+
+        # Positions de la frame précédente
+        if self.previous_frame_data:
+            for det in self.previous_frame_data:
+                if 'person_id' in det:
+                    recent_positions[det['person_id']] = det['center']
+
+        # Positions des dernières frames dans l'historique
+        for frame_data in self.frame_history[-3:]:  # 3 dernières frames
+            for det in frame_data['detections']:
+                if 'person_id' in det:
+                    recent_positions[det['person_id']] = det['center']
+
+        return recent_positions
+
+    def _find_nearby_recent_id(self, center: List[float], recent_positions: Dict, max_distance: float = 150) -> Optional[int]:
+        """Trouve un ID récent proche de cette position"""
+        min_distance = float('inf')
+        closest_id = None
+
+        for person_id, recent_center in recent_positions.items():
+            distance = np.sqrt((center[0] - recent_center[0]) ** 2 +
+                               (center[1] - recent_center[1]) ** 2)
+            if distance < min_distance and distance <= max_distance:
+                min_distance = distance
+                closest_id = person_id
+
+        return closest_id
+
+    def _get_best_similarity(self, person_id: int, embedding: np.ndarray) -> float:
+        """Calcule la meilleure similarité pour un ID donné"""
+        person_id_str = str(person_id)
+        best_similarity = 0
+
+        # Mémoire d'identité
+        if person_id_str in self.identity_memory:
+            memory_embedding = np.array(self.identity_memory[person_id_str]['embedding_avg'])
+            try:
+                similarity = cosine_similarity([embedding], [memory_embedding])[0][0]
+                best_similarity = max(best_similarity, similarity)
+            except:
+                pass
+
+        # Frame précédente
+        if self.previous_frame_data:
+            for prev_det in self.previous_frame_data:
+                if prev_det.get('person_id') == person_id:
+                    try:
+                        similarity = cosine_similarity([embedding], [prev_det['embedding']])[0][0]
+                        best_similarity = max(best_similarity, similarity)
+                    except:
+                        pass
+
+        return best_similarity
+
 
     # functions updates
     def _update_kalman_filters(self, detections: List[Dict]):

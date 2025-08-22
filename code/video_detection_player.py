@@ -11,14 +11,9 @@ import cv2
 import json
 import numpy as np
 import os
-import argparse
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
-from collections import defaultdict
-
-# Import des modules du projet
-from person_reid_system import PersonTrackingSystem
+from typing import Dict, Optional, Tuple
 
 
 class VideoDetectionPlayer:

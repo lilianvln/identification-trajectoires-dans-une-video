@@ -18,7 +18,6 @@ import os
 import sys
 from pathlib import Path
 import argparse
-import cv2
 import time
 
 # Import des modules du projet
@@ -333,6 +332,7 @@ def play_results(images_dir: str, output_dir: str, detections_dir: str, trajecto
         player.create_output_video(images_dir=images_dir, output_path=video_path)
     else:
         player.create_output_video(images_dir=images_dir, output_path=video_path)
+
 
 def main():
     """Fonction principale avec interface en ligne de commande."""

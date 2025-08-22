@@ -9,9 +9,9 @@ Project: TZ - Person tracking in meeting videos
 
 import os
 import sys
-from pathlib import Path
 import time
 import importlib
+from pathlib import Path
 
 # Import des modules du projet
 try:
