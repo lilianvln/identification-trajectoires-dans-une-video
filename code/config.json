@@ -1,0 +1,13 @@
+{
+  "yolo_weights": "yolo11x.pt",
+  "device": "cpu",
+  "conf_threshold": 0.3,
+  "nms_threshold": 0.45,
+  "similarity_threshold": 0.8,
+  "visualization": {
+    "show_trails": true,
+    "show_bboxes": true,
+    "show_ids": true,
+    "save_steps": false
+  }
+}

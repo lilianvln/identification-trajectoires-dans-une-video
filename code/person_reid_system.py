@@ -122,8 +122,8 @@ class PersonTrackingSystem:
     """
 
     def __init__(self, yolo_weights_path: str = "yolo11x.pt",
-                 device_str: str = "cpu", conf_threshold: float = 0.3,
-                 nms_threshold: float = 0.45, similarity_threshold: float = 0.7,
+                 device_str: str = "cpu", conf_threshold: float = 0.3, first_nms_threshold: float = 0.3,
+                 second_nms_threshold: float = 0.45, similarity_threshold: float = 0.6,
                  output_dir: str = "result/video"):
         """
         Initialise le système de suivi.
@@ -132,7 +132,8 @@ class PersonTrackingSystem:
         trajectories_path = os.path.join(output_dir, "trajectories.json")
 
         self.conf_threshold = conf_threshold
-        self.nms_threshold = nms_threshold
+        self.first_nms_threshold = first_nms_threshold
+        self.second_nms_threshold = second_nms_threshold
         self.similarity_threshold = similarity_threshold
         self.memory_path = memory_path
         self.trajectories_path = trajectories_path
@@ -168,7 +169,7 @@ class PersonTrackingSystem:
         # Filtres de Kalman pour chaque personne
         self.kalman_filters = {}
         self.missing_frames_count = defaultdict(int)
-        self.max_missing_frames = 5
+        self.max_missing_frames = 30
 
         # Statistiques Kalman
         self.kalman_stats = {
@@ -212,7 +213,15 @@ class PersonTrackingSystem:
         detections = self._apply_kalman_filter(detections, frame_idx)
 
         # Étape 3: Non-Maximum Suppression
-        detections = self._apply_nms(detections)
+        print("   🔧 Double NMS...")
+
+        # Premier NMS agressif (seuil bas pour supprimer plus)
+        detections = self._apply_nms(detections, iou_threshold=self.first_nms_threshold)
+        print(f"      → Premier NMS (IoU=0.3): {len(detections)} détections")
+
+        # Second NMS normal
+        detections = self._apply_nms(detections, iou_threshold=self.second_nms_threshold)
+        print(f"      → Second NMS (IoU=0.45): {len(detections)} détections")
         if not detections:
             print("❌ Toutes détections éliminées par NMS")
             return []
@@ -423,7 +432,7 @@ class PersonTrackingSystem:
 
         return enhanced_detections
 
-    def _apply_nms(self, detections: List[Dict]) -> List[Dict]:
+    def _apply_nms(self, detections: List[Dict], iou_threshold: float) -> List[Dict]:
         """
         Étape 3 - Application de Non-Maximum Suppression.
         """
@@ -436,7 +445,7 @@ class PersonTrackingSystem:
             boxes = torch.tensor([det["boxes_xyxy"] for det in detections], dtype=torch.float32)
             scores = torch.tensor([float(det["confidence"]) for det in detections], dtype=torch.float32)
 
-            keep_indices = nms(boxes, scores, iou_threshold=self.nms_threshold)
+            keep_indices = nms(boxes, scores, iou_threshold=iou_threshold)
             filtered_detections = [detections[i] for i in keep_indices]
 
             eliminated = len(detections) - len(filtered_detections)
@@ -496,131 +505,162 @@ class PersonTrackingSystem:
 
     def _assign_person_ids_by_similarity(self, detections: List[Dict]) -> List[Dict]:
         """
-        Étape 5 - Assignation des IDs par ordre de similarité.
+        Assignation IDs avec filtrage temporel pour éviter les nouveaux IDs parasites
         """
-        print("   🏷️  5. Assignation IDs par similarité...")
+        print("   🏷️  5. Assignation IDs avec filtrage temporel...")
 
-        # Séparer les détections déjà identifiées des nouvelles
-        already_identified = []
-        to_identify = []
-
-        for detection in detections:
-            if 'person_id' in detection:
-                already_identified.append(detection)
-            else:
-                to_identify.append(detection)
+        # Séparer détections déjà identifiées
+        already_identified = [det for det in detections if 'person_id' in det]
+        to_identify = [det for det in detections if 'person_id' not in det]
 
         if not to_identify:
-            print("      ✅ Toutes les détections déjà identifiées")
             return detections
 
-        # Calculer toutes les similarités possibles
-        similarity_matrix = []
-        available_ids = set()
-
-        # Collecter tous les IDs disponibles (mémoire + frame précédente)
-        for person_id in self.identity_memory.keys():
-            available_ids.add(int(person_id))
-
+        # Collecter IDs disponibles (excluant ceux déjà utilisés)
+        available_ids = set(int(pid) for pid in self.identity_memory.keys())
         if self.previous_frame_data:
             for prev_det in self.previous_frame_data:
                 if 'person_id' in prev_det:
                     available_ids.add(prev_det['person_id'])
 
-        # Exclure les IDs déjà utilisés dans cette frame
         used_ids = {det['person_id'] for det in already_identified}
         available_ids -= used_ids
 
-        print(f"      📊 {len(to_identify)} détections à identifier")
-        print(f"      📊 {len(available_ids)} IDs disponibles")
+        # **NOUVEAUTÉ: Filtrage temporel des nouveaux IDs**
+        # Vérifier si une détection "nouvelle" correspond à une position récente
+        recent_positions = self._get_recent_positions()
 
-        # Calculer la matrice de similarité
-        for det_idx, detection in enumerate(to_identify):
-            embedding = detection['embedding']
-            similarities = []
-
-            # Similarité avec la mémoire
-            for person_id in available_ids:
-                person_id_str = str(person_id)
-                best_similarity = 0
-
-                # Vérifier la mémoire d'identité
-                if person_id_str in self.identity_memory:
-                    memory_embedding = np.array(self.identity_memory[person_id_str]['embedding_avg'])
-                    try:
-                        similarity = cosine_similarity([embedding], [memory_embedding])[0][0]
-                        if similarity > best_similarity:
-                            best_similarity = similarity
-                    except:
-                        similarity = 0.0
-
-                # Vérifier la frame précédente
-                if self.previous_frame_data:
-                    for prev_det in self.previous_frame_data:
-                        if prev_det.get('person_id') == person_id:
-                            try:
-                                similarity = cosine_similarity([embedding], [prev_det['embedding']])[0][0]
-                                if similarity > best_similarity:
-                                    best_similarity = similarity
-                            except:
-                                pass
-
-                if best_similarity > self.similarity_threshold:
-                    similarities.append({
-                        'detection_idx': det_idx,
-                        'person_id': person_id,
-                        'similarity': best_similarity,
-                        'method': 'memory' if person_id_str in self.identity_memory else 'previous_frame'
-                    })
-
-            similarity_matrix.extend(similarities)
-
-        # Trier par similarité décroissante
-        similarity_matrix.sort(key=lambda x: x['similarity'], reverse=True)
-
-        # Assignation par ordre de priorité (similarité décroissante)
         assigned_detections = []
         assigned_detection_indices = set()
         assigned_person_ids = set()
 
-        print("      🎯 Assignation par ordre de priorité:")
+        # Calculer similarités comme avant
+        similarity_matrix = []
+        for det_idx, detection in enumerate(to_identify):
+            embedding = detection['embedding']
+            center = detection['center']
+
+            for person_id in available_ids:
+                best_similarity = self._get_best_similarity(person_id, embedding)
+
+                # **BONUS: Vérifier proximité temporelle**
+                position_bonus = 0
+                if person_id in recent_positions:
+                    recent_center = recent_positions[person_id]
+                    distance = np.sqrt((center[0] - recent_center[0]) ** 2 +
+                                       (center[1] - recent_center[1]) ** 2)
+                    if distance < 100:  # Seuil de proximité
+                        position_bonus = 0.1  # Bonus de similarité
+
+                total_similarity = best_similarity + position_bonus
+
+                if total_similarity > self.similarity_threshold:
+                    similarity_matrix.append({
+                        'detection_idx': det_idx,
+                        'person_id': person_id,
+                        'similarity': total_similarity,
+                        'position_bonus': position_bonus > 0
+                    })
+
+        # Assignation par priorité
+        similarity_matrix.sort(key=lambda x: x['similarity'], reverse=True)
 
         for sim_entry in similarity_matrix:
             det_idx = sim_entry['detection_idx']
             person_id = sim_entry['person_id']
-            similarity = sim_entry['similarity']
-            method = sim_entry['method']
 
-            # Vérifier si cette détection et cet ID sont encore disponibles
             if det_idx not in assigned_detection_indices and person_id not in assigned_person_ids:
                 detection = to_identify[det_idx]
                 detection['person_id'] = person_id
-                detection['similarity_score'] = similarity
-                detection['identification_method'] = method
+                detection['similarity_score'] = sim_entry['similarity']
+                detection['position_bonus'] = sim_entry['position_bonus']
 
                 assigned_detections.append(detection)
                 assigned_detection_indices.add(det_idx)
                 assigned_person_ids.add(person_id)
 
-                print(f"         ✅ Détection {det_idx} → Personne {person_id} (sim: {similarity:.3f}, {method})")
-
-        # Créer de nouveaux IDs pour les détections restantes
+        # **FILTRAGE: Retarder la création de nouveaux IDs**
         for det_idx, detection in enumerate(to_identify):
             if det_idx not in assigned_detection_indices:
-                detection['person_id'] = self.next_person_id
-                detection['similarity_score'] = 0.0
-                detection['identification_method'] = 'new'
+                # Vérifier si cette position était récemment occupée
+                center = detection['center']
+                nearby_recent_id = self._find_nearby_recent_id(center, recent_positions, max_distance=150)
+
+                if nearby_recent_id and nearby_recent_id not in assigned_person_ids:
+                    # Réutiliser l'ID récent au lieu de créer un nouveau
+                    detection['person_id'] = nearby_recent_id
+                    detection['similarity_score'] = 0.5  # Score modéré
+                    detection['identification_method'] = 'temporal_recovery'
+                    print(f"         🔄 Récupération temporelle: ID {nearby_recent_id}")
+                else:
+                    # Créer nouveau ID seulement si vraiment nécessaire
+                    detection['person_id'] = self.next_person_id
+                    detection['similarity_score'] = 0.0
+                    detection['identification_method'] = 'new'
+                    print(f"         🆕 Nouveau ID: {self.next_person_id}")
+                    self.next_person_id += 1
 
                 assigned_detections.append(detection)
-                print(f"         🆕 Nouvelle personne: ID {self.next_person_id}")
 
-                self.next_person_id += 1
+        return already_identified + assigned_detections
 
-        # Combiner toutes les détections
-        final_detections = already_identified + assigned_detections
+    def _get_recent_positions(self) -> Dict[int, List[float]]:
+        """Récupère les positions récentes (dernières frames)"""
+        recent_positions = {}
 
-        print(f"      ✅ {len(assigned_detections)} nouvelles assignations")
-        return final_detections
+        # Positions de la frame précédente
+        if self.previous_frame_data:
+            for det in self.previous_frame_data:
+                if 'person_id' in det:
+                    recent_positions[det['person_id']] = det['center']
+
+        # Positions des dernières frames dans l'historique
+        for frame_data in self.frame_history[-3:]:  # 3 dernières frames
+            for det in frame_data['detections']:
+                if 'person_id' in det:
+                    recent_positions[det['person_id']] = det['center']
+
+        return recent_positions
+
+    def _find_nearby_recent_id(self, center: List[float], recent_positions: Dict, max_distance: float = 150) -> Optional[int]:
+        """Trouve un ID récent proche de cette position"""
+        min_distance = float('inf')
+        closest_id = None
+
+        for person_id, recent_center in recent_positions.items():
+            distance = np.sqrt((center[0] - recent_center[0]) ** 2 +
+                               (center[1] - recent_center[1]) ** 2)
+            if distance < min_distance and distance <= max_distance:
+                min_distance = distance
+                closest_id = person_id
+
+        return closest_id
+
+    def _get_best_similarity(self, person_id: int, embedding: np.ndarray) -> float:
+        """Calcule la meilleure similarité pour un ID donné"""
+        person_id_str = str(person_id)
+        best_similarity = 0
+
+        # Mémoire d'identité
+        if person_id_str in self.identity_memory:
+            memory_embedding = np.array(self.identity_memory[person_id_str]['embedding_avg'])
+            try:
+                similarity = cosine_similarity([embedding], [memory_embedding])[0][0]
+                best_similarity = max(best_similarity, similarity)
+            except:
+                pass
+
+        # Frame précédente
+        if self.previous_frame_data:
+            for prev_det in self.previous_frame_data:
+                if prev_det.get('person_id') == person_id:
+                    try:
+                        similarity = cosine_similarity([embedding], [prev_det['embedding']])[0][0]
+                        best_similarity = max(best_similarity, similarity)
+                    except:
+                        pass
+
+        return best_similarity
 
     # functions loading
     def _load_identity_memory(self) -> Dict:
@@ -944,7 +984,8 @@ class PersonTrackingSystem:
             'kalman_stats': kalman_stats,
             'thresholds': {
                 'confidence_threshold': self.conf_threshold,
-                'nms_threshold': self.nms_threshold,
+                'first_nms_threshold': self.first_nms_threshold,
+                'second_nms_threshold': self.second_nms_threshold,
                 'similarity_threshold': self.similarity_threshold,
                 'max_missing_frames': self.max_missing_frames
             }
@@ -1001,7 +1042,7 @@ class PersonTrackingSystem:
         thresholds = stats['thresholds']
         print(f"\n⚙️  SEUILS:")
         print(f"   Confiance: {thresholds['confidence_threshold']}")
-        print(f"   NMS: {thresholds['nms_threshold']}")
+        print(f"   NMS: {thresholds['first_nms_threshold']}, {thresholds['second_nms_threshold']}")
         print(f"   Similarité: {thresholds['similarity_threshold']}")
         print(f"   Max frames manquantes: {thresholds['max_missing_frames']}")
 
