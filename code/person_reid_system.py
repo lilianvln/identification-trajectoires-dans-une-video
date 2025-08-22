@@ -166,7 +166,7 @@ class PersonTrackingSystem:
         # Filtres de Kalman pour chaque personne
         self.kalman_filters = {}
         self.missing_frames_count = defaultdict(int)
-        self.max_missing_frames = 30
+        self.max_missing_frames = 10
 
         # Statistiques Kalman
         self.kalman_stats = {
