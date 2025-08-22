@@ -1,501 +1,448 @@
 #!/usr/bin/env python3
 """
-Script Principal - Système Intégré de Suivi de Personnes
-Version intégrée utilisant PersonTrackingSystem
+Main.py - Système de ré-identification simple
+Utilise person_reid_system.py pour la détection et video_detection_player.py pour l'affichage
+
+Pipeline simple:
+1. Télécharger les images ou extraire depuis vidéo
+2. Appliquer le filtre de Kalman pour éviter les personnes manquées
+3. Appliquer NMS pour supprimer les détections en trop
+4. Calculer les embeddings
+5. Comparer les embeddings (moyenne + frame précédente)
+6. Assigner des IDs uniques (pas de création inutile d'IDs)
 
 Author: Lilian VALIN
-Project: Suivi d'individus dans des vidéos de réunions
-Institution: Université de Technologie de Compiègne
-Date: Printemps 2025
 """
 
-import argparse
-import json
 import os
 import sys
 from pathlib import Path
-import logging
-from typing import List, Dict, Optional
+import argparse
 import cv2
-import numpy as np
-from tqdm import tqdm
-import warnings
+import time
 
-warnings.filterwarnings('ignore')
+# Import des modules du projet
+from person_reid_system import PersonTrackingSystem
+from video_detection_player import VideoDetectionPlayer
 
-# Configuration du logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[logging.StreamHandler(sys.stdout)]
-)
 
-def check_dependencies():
-    """Vérifie que les dépendances essentielles sont installées."""
-    required_packages = {
-        'torch': 'PyTorch',
-        'ultralytics': 'YOLO (Ultralytics)',
-        'cv2': 'OpenCV (opencv-python)',
-        'numpy': 'NumPy',
-        'tqdm': 'tqdm',
-        'sklearn': 'scikit-learn'
-    }
+def extract_frames_from_video(video_path: str, output_dir: str, max_frames: int = None, frame_step: int = 1, image_format: str = 'jpg') -> bool:
+    """
+    Extrait les frames d'une vidéo et les sauvegarde comme images.
 
-    missing = []
-    for package, name in required_packages.items():
-        try:
-            __import__(package)
-            logging.info(f"✅ {name} disponible")
-        except ImportError:
-            missing.append(name)
-            logging.error(f"❌ {name} manquant")
+    Args:
+        video_path: Chemin vers le fichier vidéo
+        output_dir: Dossier de sortie pour les images
+        max_frames: Nombre maximum de frames à extraire (None = toutes)
+        frame_step: Pas d'extraction (1 = toutes, 2 = une sur deux, etc.)
+        image_format: Format des images ('jpg', 'png', 'bmp')
 
-    if missing:
-        logging.error(f"Packages manquants: {', '.join(missing)}")
-        logging.error("Installez avec: pip install torch ultralytics opencv-python numpy tqdm scikit-learn")
+    Returns:
+        bool: True si succès, False sinon
+    """
+    print("🎬 EXTRACTION DES FRAMES DEPUIS VIDÉO")
+    print("=" * 45)
+
+    # Vérifier que le fichier vidéo existe
+    if not os.path.exists(video_path):
+        print(f"❌ Fichier vidéo non trouvé: {video_path}")
         return False
 
-    return True
+    # Créer le dossier d'images
+    images_dir = os.path.join(output_dir, "extracted_frames")
+    os.makedirs(images_dir, exist_ok=True)
 
-def import_person_tracking_system():
-    """Import du système de tracking personnalisé."""
-    try:
-        # Essayer d'importer depuis paste-2.txt (version avec accumulation)
-        if os.path.exists('paste-2.txt'):
-            import importlib.util
-            spec = importlib.util.spec_from_file_location("person_reid_system", "paste-2.txt")
-            system_module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(system_module)
-            logging.info("✅ PersonTrackingSystem importé depuis paste-2.txt")
-            return system_module.PersonTrackingSystem
-        
-        # Fallback: essayer l'import direct
-        from person_reid_system import PersonTrackingSystem
-        logging.info("✅ PersonTrackingSystem importé depuis person_reid_system.py")
-        return PersonTrackingSystem
-        
-    except Exception as e:
-        logging.warning(f"⚠️ Erreur import PersonTrackingSystem: {e}")
-        return None
-
-class SimplePersonTracker:
-    """Version simplifiée comme fallback."""
-    
-    def __init__(self, yolo_weights="yolo11x.pt", conf_threshold=0.3, device="cpu"):
-        from ultralytics import YOLO
-        self.yolo_model = YOLO(yolo_weights)
-        self.conf_threshold = conf_threshold
-        self.device = device
-        self.next_id = 1
-        
-        logging.info(f"✅ Tracker simple initialisé avec {yolo_weights}")
-
-    def detect_persons(self, image_path: str) -> List[Dict]:
-        """Détecte les personnes dans une image."""
-        try:
-            results = self.yolo_model(image_path)
-            detections = []
-            
-            for r in results:
-                boxes = r.boxes
-                if boxes is not None:
-                    person_indices = (boxes.cls == 0) & (boxes.conf > self.conf_threshold)
-                    
-                    if person_indices.any():
-                        person_boxes = boxes.xyxy[person_indices]
-                        person_confs = boxes.conf[person_indices]
-
-                        for i, (box, conf) in enumerate(zip(person_boxes, person_confs)):
-                            x1, y1, x2, y2 = map(float, box)
-                            detection = {
-                                'id': i,
-                                'person_id': self.next_id,
-                                'boxes_xyxy': [x1, y1, x2, y2],
-                                'confidence': float(conf),
-                                'center': [(x1 + x2) / 2, (y1 + y2) / 2],
-                                'method': 'yolo_detection',
-                                'identification_method': 'simple'
-                            }
-                            detections.append(detection)
-                            self.next_id += 1
-
-            return detections
-        except Exception as e:
-            logging.error(f"❌ Erreur détection: {e}")
-            return []
-
-    def process_frame_with_trajectory_check(self, image_path: str, frame_idx: int, 
-                                          save_results=True, output_dir="results"):
-        """Traite une frame."""
-        detections = self.detect_persons(image_path)
-        
-        if save_results:
-            self.save_frame_results(detections, frame_idx, output_dir)
-        
-        return detections
-
-    def save_frame_results(self, detections: List[Dict], frame_idx: int, output_dir: str):
-        """Sauvegarde les résultats d'une frame."""
-        os.makedirs(output_dir, exist_ok=True)
-
-        json_detections = []
-        for det in detections:
-            json_det = {
-                'person_id': int(det['person_id']),
-                'boxes_xyxy': [float(x) for x in det['boxes_xyxy']],
-                'confidence': float(det['confidence']),
-                'identification_method': det.get('identification_method', 'simple'),
-                'method': det.get('method', 'detection')
-            }
-            json_detections.append(json_det)
-
-        output_file = os.path.join(output_dir, f"frame_{frame_idx:06d}.json")
-        with open(output_file, 'w') as f:
-            json.dump({
-                'frame_idx': frame_idx,
-                'detections': json_detections
-            }, f, indent=2)
-
-    def get_statistics(self):
-        """Retourne les statistiques du système."""
-        return {
-            'next_person_id': self.next_id,
-            'tracker_type': 'simple',
-            'memory_size': 0
-        }
-
-def extract_frames_from_video(video_path: str, output_dir: str, 
-                             max_frames: Optional[int] = None) -> List[str]:
-    """Extrait les frames d'une vidéo."""
-    os.makedirs(output_dir, exist_ok=True)
-    
+    # Ouvrir la vidéo
     cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        raise ValueError(f"Impossible d'ouvrir la vidéo: {video_path}")
-    
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    fps = cap.get(cv2.CAP_PROP_FPS)
-    
-    logging.info(f"Vidéo: {total_frames} frames, {fps:.2f} FPS")
-    
-    if max_frames:
-        total_frames = min(total_frames, max_frames)
-    
-    frame_paths = []
-    
-    with tqdm(total=total_frames, desc="Extraction frames") as pbar:
-        frame_idx = 0
-        while frame_idx < total_frames:
-            ret, frame = cap.read()
-            if not ret:
-                break
-                
-            frame_filename = f"frame_{frame_idx:06d}.jpg"
-            frame_path = os.path.join(output_dir, frame_filename)
-            
-            cv2.imwrite(frame_path, frame)
-            frame_paths.append(frame_path)
-            
-            frame_idx += 1
-            pbar.update(1)
-    
-    cap.release()
-    logging.info(f"{len(frame_paths)} frames extraites dans {output_dir}")
-    
-    return frame_paths
 
-def get_image_files(images_dir: str) -> List[str]:
-    """Récupère la liste des fichiers images triés."""
+    if not cap.isOpened():
+        print(f"❌ Impossible d'ouvrir la vidéo: {video_path}")
+        return False
+
+    # Informations vidéo
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    video_fps = cap.get(cv2.CAP_PROP_FPS)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    duration = total_frames / video_fps if video_fps > 0 else 0
+
+    print(f"📹 Vidéo: {os.path.basename(video_path)}")
+    print(f"📊 Informations:")
+    print(f"   • Résolution: {width}x{height}")
+    print(f"   • FPS: {video_fps:.1f}")
+    print(f"   • Frames totales: {total_frames}")
+    print(f"   • Durée: {duration:.1f}s")
+
+    # Calculer le nombre de frames à extraire
+    frames_to_extract = total_frames // frame_step
+    if max_frames is not None and max_frames > 0:
+        frames_to_extract = min(frames_to_extract, max_frames)
+
+    print(f"\n🎯 Extraction:")
+    print(f"   • Pas d'extraction: {frame_step} (une frame sur {frame_step})")
+    print(f"   • Frames à extraire: {frames_to_extract}")
+    print(f"   • Format: {image_format.upper()}")
+    print(f"   • Dossier: {images_dir}")
+
+    # Extraction
+    frame_count = 0
+    extracted_count = 0
+    start_time = time.time()
+
+    print(f"\n🚀 Début de l'extraction...")
+
+    while True:
+        ret, frame = cap.read()
+
+        if not ret:
+            break
+
+        # Vérifier si on doit extraire cette frame
+        if frame_count % frame_step == 0:
+            # Nom du fichier
+            frame_filename = f"frame_{extracted_count:06d}.{image_format}"
+            frame_path = os.path.join(images_dir, frame_filename)
+
+            # Sauvegarder la frame
+            success = cv2.imwrite(frame_path, frame)
+
+            if success:
+                extracted_count += 1
+
+                # Afficher le progrès
+                if extracted_count % 50 == 0 or extracted_count == frames_to_extract:
+                    progress = extracted_count / frames_to_extract * 100
+                    elapsed = time.time() - start_time
+                    print(f"   📸 {extracted_count}/{frames_to_extract} frames ({progress:.1f}%) - {elapsed:.1f}s")
+            else:
+                print(f"⚠️  Erreur sauvegarde frame {extracted_count}")
+
+            # Vérifier la limite
+            if max_frames is not None and extracted_count >= max_frames:
+                print(f"🛑 Limite de {max_frames} frames atteinte")
+                break
+
+        frame_count += 1
+
+    cap.release()
+
+    elapsed_total = time.time() - start_time
+
+    if extracted_count > 0:
+        print(f"\n✅ Extraction terminée!")
+        print(f"   📸 {extracted_count} frames extraites")
+        print(f"   ⏱️  Temps: {elapsed_total:.1f}s")
+        print(f"   📁 Dossier: {images_dir}")
+        return True
+    else:
+        print(f"\n❌ Aucune frame extraite")
+        return False
+
+
+def process_video_file(video_path: str, output_dir: str = "results", max_frames: int = None, frame_step: int = 1, extract_only: bool = False) -> bool:
+    """
+    Traite directement un fichier vidéo: extraction + analyse.
+
+    Args:
+        video_path: Chemin vers le fichier vidéo
+        output_dir: Dossier de sortie
+        max_frames: Nombre maximum de frames à traiter
+        frame_step: Pas d'extraction des frames
+        extract_only: Si True, fait seulement l'extraction sans analyse
+
+    Returns:
+        bool: True si succès, False sinon
+    """
+    print("🎯 TRAITEMENT COMPLET VIDÉO")
+    print("=" * 35)
+
+    # Étape 1: Extraction des frames
+    print("\n🎬 ÉTAPE 1/2: Extraction des frames")
+    success = extract_frames_from_video(video_path, output_dir, max_frames, frame_step)
+
+    if not success:
+        return False
+
+    if extract_only:
+        print("\n✅ Extraction terminée (mode extract_only)")
+        return True
+
+    # Étape 2: Analyse des frames extraites
+    print("\n🧠 ÉTAPE 2/2: Analyse des frames")
+    images_dir = os.path.join(output_dir, "extracted_frames")
+
+    return process_video_sequence(images_dir, output_dir, max_frames)
+
+
+def process_video_sequence(images_dir: str, output_dir: str = "results", max_frames: int = None):
+    """
+    Traite une séquence d'images avec le pipeline de ré-identification.
+
+    Args:
+        images_dir: Dossier contenant les images à traiter
+        output_dir: Dossier de sortie pour les résultats
+        max_frames: Nombre maximum de frames à traiter (None = toutes)
+    """
+    print("🎯 SYSTÈME DE RÉ-IDENTIFICATION")
+    print("=" * 50)
+
+    # Vérifier que le dossier d'images existe
     if not os.path.exists(images_dir):
-        logging.error(f"❌ Répertoire non trouvé: {images_dir}")
-        return []
-    
-    extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.tiff'}
-    
+        print(f"❌ Dossier d'images non trouvé: {images_dir}")
+        return False
+
+    # Créer le dossier de sortie
+    os.makedirs(output_dir, exist_ok=True)
+    detections_dir = os.path.join(output_dir, "detections")
+    os.makedirs(detections_dir, exist_ok=True)
+
+    # Initialiser le système de tracking
+    print("🔧 Initialisation du système de tracking...")
+    tracker = PersonTrackingSystem(output_dir=output_dir)
+
+    # Récupérer les images
     image_files = []
+    extensions = ['.jpg', '.jpeg', '.png', '.bmp']
     for ext in extensions:
         image_files.extend(Path(images_dir).glob(f"*{ext}"))
         image_files.extend(Path(images_dir).glob(f"*{ext.upper()}"))
-    
-    image_files = sorted([str(p) for p in image_files])
-    
-    logging.info(f"Trouvé {len(image_files)} images dans {images_dir}")
-    return image_files
 
-def create_trajectories_json(results_dir: str, output_path: str) -> None:
-    """Crée un fichier JSON des trajectoires."""
-    trajectories = {}
-    
-    json_files = sorted(Path(results_dir).glob("frame_*.json"))
-    
-    for json_file in json_files:
-        try:
-            with open(json_file, 'r') as f:
-                frame_data = json.load(f)
-            
-            frame_idx = frame_data.get('frame_idx', 0)
-            
-            for detection in frame_data.get('detections', []):
-                person_id = str(detection['person_id'])
-                boxes = detection['boxes_xyxy']
-                
-                center_x = (boxes[0] + boxes[2]) / 2
-                center_y = (boxes[1] + boxes[3]) / 2
-                
-                if person_id not in trajectories:
-                    trajectories[person_id] = []
-                
-                trajectories[person_id].append({
-                    'frame': frame_idx,
-                    'x': center_x,
-                    'y': center_y,
-                    'bbox': boxes,
-                    'confidence': detection.get('confidence', 0.0)
-                })
-                
-        except Exception as e:
-            logging.warning(f"Erreur lecture {json_file}: {e}")
-    
-    with open(output_path, 'w') as f:
-        json.dump(trajectories, f, indent=2)
-    
-    logging.info(f"Trajectoires sauvegardées: {output_path}")
-    logging.info(f"Nombre de personnes suivies: {len(trajectories)}")
+    image_files = sorted(image_files)
 
-def visualize_detections(image_path: str, detections: List[Dict], output_path: str = None):
-    """Visualise les détections sur une image."""
-    try:
-        image = cv2.imread(image_path)
-        if image is None:
-            logging.error(f"Impossible de charger l'image: {image_path}")
-            return
+    if not image_files:
+        print(f"❌ Aucune image trouvée dans {images_dir}")
+        return False
 
-        for det in detections:
-            x1, y1, x2, y2 = map(int, det['boxes_xyxy'])
-            person_id = det['person_id']
-            confidence = det['confidence']
+    # Limiter le nombre de frames si spécifié
+    total_images = len(image_files)
+    if max_frames is not None and max_frames > 0:
+        if max_frames < total_images:
+            image_files = image_files[:max_frames]
+            print(f"📁 {len(image_files)} images à traiter (limitées de {total_images})")
+        else:
+            print(f"📁 {len(image_files)} images trouvées (limite {max_frames} non atteinte)")
+    else:
+        print(f"📁 {len(image_files)} images trouvées")
 
-            cv2.rectangle(image, (x1, y1), (x2, y2), (0, 255, 0), 2)
+    # Traiter chaque frame avec le pipeline optimisé
+    print("\n🚀 Début du traitement...")
 
-            label = f"ID:{person_id} ({confidence:.2f})"
-            label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)[0]
+    for frame_idx, image_path in enumerate(image_files):
+        print(f"\n📸 Traitement frame {frame_idx}: {image_path.name}")
 
-            cv2.rectangle(image, (x1, y1 - label_size[1] - 10),
-                         (x1 + label_size[0], y1), (0, 0, 0), -1)
+        # Afficher le progrès
+        progress = (frame_idx + 1) / len(image_files) * 100
+        print(f"   📊 Progrès: {progress:.1f}% ({frame_idx + 1}/{len(image_files)})")
 
-            cv2.putText(image, label, (x1, y1 - 5),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        # PIPELINE PRINCIPAL:
+        # 1. YOLO détection
+        # 2. Filtre Kalman (compensation personnes manquées)
+        # 3. NMS (suppression détections en trop)
+        # 4. Extraction embeddings
+        # 5. Assignation IDs par similarité (pas de création inutile)
 
-        if output_path:
-            cv2.imwrite(output_path, image)
-            logging.info(f"Visualisation sauvegardée: {output_path}")
+        detections = tracker.process_frame(
+            str(image_path),
+            frame_idx,
+            save_results=True,
+            output_dir=output_dir
+        )
 
-    except Exception as e:
-        logging.error(f"Erreur visualisation: {e}")
+        if detections:
+            print(f"   ✅ {len(detections)} personnes détectées et identifiées")
+
+            # Afficher les IDs assignés
+            person_ids = [det.get('person_id', 'N/A') for det in detections]
+            print(f"   🏷️  IDs: {person_ids}")
+        else:
+            print("   ⚠️  Aucune détection")
+
+        # Information de limitation si applicable
+        if max_frames is not None and frame_idx == max_frames - 1:
+            remaining = total_images - max_frames
+            if remaining > 0:
+                print(f"\n🛑 Limite de {max_frames} frames atteinte")
+                print(f"   📋 {remaining} images restantes non traitées")
+
+    # Afficher les statistiques finales
+    print("\n📊 STATISTIQUES FINALES")
+    print("=" * 30)
+
+    # Information sur la limitation
+    if max_frames is not None and max_frames < total_images:
+        print(f"🔢 Frames traitées: {len(image_files)}/{total_images} (limite: {max_frames})")
+
+    tracker.print_detailed_statistics()
+
+    # Sauvegarder les trajectoires
+    trajectories_path = os.path.join(output_dir, "trajectories.json")
+    tracker._save_trajectories_to_file()
+
+    print(f"\n💾 Résultats sauvegardés dans: {output_dir}")
+    print(f"   📁 Détections: {detections_dir}")
+    print(f"   📈 Trajectoires: {trajectories_path}")
+
+    return True
+
+
+def play_results(images_dir: str, output_dir: str, detections_dir: str, trajectories_file: str = None, max_frames: int = None):
+    """
+    Lance le lecteur vidéo pour visualiser les résultats.
+
+    Args:
+        images_dir: Dossier contenant les images
+        output_dir: Dossier de sortie
+        detections_dir: Dossier contenant les détections JSON
+        trajectories_file: Fichier trajectories.json (optionnel)
+        max_frames: Nombre maximum de frames à visualiser (None = toutes)
+    """
+    print("\n🎬 LANCEMENT DU LECTEUR VIDÉO")
+    print("=" * 40)
+
+    if not os.path.exists(detections_dir):
+        print(f"❌ Dossier détections non trouvé: {detections_dir}")
+        return
+
+    # Créer le lecteur vidéo
+    player = VideoDetectionPlayer(detections_dir, trajectories_file)
+
+    # Information sur la limitation
+    if max_frames is not None:
+        print(f"🔢 Limitation à {max_frames} frames pour la visualisation")
+
+    print("🎮 Contrôles:")
+    print("   ESPACE: Play/Pause")
+    print("   A/D: Frame précédente/suivante")
+    print("   T: Afficher/Masquer trajectoires")
+    print("   B: Afficher/Masquer bounding boxes")
+    print("   I: Afficher/Masquer IDs")
+    print("   +/-: Augmenter/Diminuer FPS")
+    print("   R: Redémarrer")
+    print("   Q/ESC: Quitter")
+
+    # Lancer la lecture
+    player.play_video_from_images(images_dir)
+
+    # Créer la vidéo de sortie
+    video_path = os.path.join(output_dir, "video.mp4")
+
+    # Limiter l'export vidéo si max_frames est spécifié
+    if max_frames is not None:
+        print(f"\n🎞️  Export vidéo limité à {max_frames} frames...")
+        # Créer une version limitée du lecteur pour l'export
+        player.create_output_video(images_dir=images_dir, output_path=video_path)
+    else:
+        player.create_output_video(images_dir=images_dir, output_path=video_path)
 
 def main():
-    """Fonction principale."""
+    """Fonction principale avec interface en ligne de commande."""
     parser = argparse.ArgumentParser(
-        description="Système de suivi de personnes - Version intégrée avec PersonTrackingSystem",
-        formatter_class=argparse.RawDescriptionHelpFormatter
+        description="Système de ré-identification de personnes",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+            Exemples d'utilisation:
+
+            1. Traiter une séquence d'images:
+               python main.py --process --images_dir data/images --output_dir results
+
+            2. Traiter seulement les 100 premières frames:
+               python main.py --process --images_dir data/images --max_frame 100
+
+            3. Visualiser les résultats:
+               python main.py --play --images_dir data/images --detections_dir results/detections
+
+            4. Traitement + visualisation avec limitation:
+               python main.py --process --play --images_dir data/images --output_dir results --max_frame 50
+
+            5. Test rapide sur 10 frames:
+               python main.py --process --play --images_dir data/images --max_frame 10
+
+            Pipeline automatique:
+            • YOLO V11 pour la détection
+            • NMS pour supprimer les détections en trop
+            • Filtre de Kalman pour compenser les personnes manquées
+            • Extraction d'embeddings pour la ré-identification
+            • Assignation d'IDs uniques par similarité
+        """
     )
 
-    # Arguments principaux
-    parser.add_argument("--images_dir", type=str,
-                       help="Répertoire contenant les images à traiter")
-    parser.add_argument("--video", type=str,
-                       help="Chemin vers une vidéo à traiter")
-    parser.add_argument("--output_dir", type=str, default="tracking_results",
-                       help="Répertoire de sortie")
+    # Actions
+    parser.add_argument("--process", action="store_true",
+                        help="Traiter les images avec le système de ré-identification")
+    parser.add_argument("--play", action="store_true", help="Lancer le lecteur vidéo pour visualiser")
 
-    # Options d'extraction
-    parser.add_argument("--extract_frames", action="store_true",
-                       help="Extraire les frames de la vidéo")
-    parser.add_argument("--max_frames", type=int,
-                       help="Nombre maximum de frames à traiter")
+    # Paramètres
+    parser.add_argument("--images_dir", required=True, help="Dossier contenant les images à traiter")
+    parser.add_argument("--output_dir", default="results", help="Dossier de sortie (défaut: results)")
+    parser.add_argument("--detections_dir", help="Dossier contenant les détections JSON (pour --play)")
+    parser.add_argument("--trajectories_file", help="Fichier trajectories.json (optionnel)")
 
-    # Options de traitement
-    parser.add_argument("--conf_threshold", type=float, default=0.3,
-                       help="Seuil de confiance YOLO")
-    parser.add_argument("--similarity_threshold", type=float, default=0.8,
-                       help="Seuil de similarité pour la ré-identification")
-    parser.add_argument("--nms_threshold", type=float, default=0.45,
-                       help="Seuil IoU pour NMS")
-    parser.add_argument("--device", type=str, default="cpu",
-                       help="Device à utiliser")
-    parser.add_argument("--yolo_weights", type=str, default="yolo11x.pt",
-                       help="Poids YOLO à utiliser")
-
-    # Options de sortie
-    parser.add_argument("--save_visualizations", action="store_true",
-                       help="Sauvegarder les visualisations")
-    parser.add_argument("--show_steps", action="store_true",
-                       help="Afficher les étapes intermédiaires")
-    parser.add_argument("--verbose", action="store_true",
-                       help="Mode verbeux")
+    # Limitation du nombre de frames
+    parser.add_argument("--max_frame", type=int, help="Nombre maximum de frames à traiter (défaut: toutes)")
 
     args = parser.parse_args()
 
-    # Configuration des logs
-    if args.verbose:
-        logging.getLogger().setLevel(logging.DEBUG)
+    # Vérifications
+    if not args.process and not args.play:
+        print("❌ Spécifiez au moins --process ou --play")
+        parser.print_help()
+        return
 
-    logging.info("🚀 Démarrage du système de suivi de personnes")
-    logging.info("🔧 Version intégrée avec PersonTrackingSystem")
+    if not os.path.exists(args.images_dir):
+        print(f"❌ Dossier d'images non trouvé: {args.images_dir}")
+        return
 
-    # Vérification des dépendances
-    if not check_dependencies():
-        return 1
+    # Validation de max_frame
+    if args.max_frame is not None:
+        if args.max_frame <= 0:
+            print("❌ --max_frame doit être un nombre positif")
+            return
+        print(f"🔢 Limitation activée: maximum {args.max_frame} frames")
 
-    # Import du système de tracking
-    PersonTrackingSystemClass = import_person_tracking_system()
+    success = True
 
-    # Création du répertoire de sortie
-    os.makedirs(args.output_dir, exist_ok=True)
+    # Étape 1: Traitement
+    if args.process:
+        success = process_video_sequence(args.images_dir, args.output_dir, args.max_frame)
 
-    # Configuration des logs dans fichier
-    log_file = os.path.join(args.output_dir, "person_tracking.log")
-    file_handler = logging.FileHandler(log_file)
-    file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-    logging.getLogger().addHandler(file_handler)
+        if not success:
+            print("❌ Erreur pendant le traitement")
+            return
 
-    # Gestion des sources d'images
-    if args.video:
-        if args.extract_frames:
-            frames_dir = os.path.join(args.output_dir, "frames")
-            images = extract_frames_from_video(args.video, frames_dir, args.max_frames)
+    # Étape 2 : Visualisation
+    if args.play:
+        # Déterminer le dossier de détections
+        if args.detections_dir:
+            detections_dir = args.detections_dir
+        elif args.process:
+            detections_dir = os.path.join(args.output_dir, "detections")
         else:
-            logging.error("Mode vidéo nécessite --extract_frames")
-            return 1
-    elif args.images_dir:
-        images = get_image_files(args.images_dir)
-        if args.max_frames:
-            images = images[:args.max_frames]
-    else:
-        logging.error("Vous devez spécifier --images_dir ou --video")
-        return 1
+            print("❌ Spécifiez --detections_dir pour --play")
+            return
 
-    if not images:
-        logging.error("Aucune image trouvée à traiter")
-        return 1
+        # Déterminer le fichier trajectoires
+        trajectories_file = args.trajectories_file
+        if not trajectories_file and args.process:
+            trajectories_file = os.path.join(args.output_dir, "trajectories.json")
 
-    logging.info(f"📁 Traitement de {len(images)} images")
+        play_results(args.images_dir, args.output_dir, detections_dir, trajectories_file, args.max_frame)
 
-    try:
-        # Initialisation du tracker
-        if PersonTrackingSystemClass:
-            logging.info("🎯 Utilisation du PersonTrackingSystem avancé")
-            
-            # Chemins pour les fichiers de trajectoires et mémoire
-            trajectories_path = os.path.join(args.output_dir, "trajectories.json")
-            memory_path = os.path.join(args.output_dir, "identity_memory.json")
-            
-            tracker = PersonTrackingSystemClass(
-                yolo_weights_path=args.yolo_weights,
-                device_str=args.device,
-                conf_threshold=args.conf_threshold,
-                nms_threshold=args.nms_threshold,
-                similarity_threshold=args.similarity_threshold,
-                memory_path=memory_path,
-                trajectories_path=trajectories_path
-            )
-        else:
-            logging.info("🔧 Utilisation du tracker simple (fallback)")
-            tracker = SimplePersonTracker(
-                yolo_weights=args.yolo_weights,
-                conf_threshold=args.conf_threshold,
-                device=args.device
-            )
+    print("\n✅ Terminé!")
 
-        # Traitement des images
-        logging.info("🎯 Démarrage du traitement des images...")
-
-        results_dir = os.path.join(args.output_dir, "detections")
-        viz_dir = os.path.join(args.output_dir, "visualizations")
-
-        os.makedirs(results_dir, exist_ok=True)
-        if args.save_visualizations:
-            os.makedirs(viz_dir, exist_ok=True)
-
-        all_results = []
-
-        with tqdm(enumerate(images), total=len(images), desc="Traitement") as pbar:
-            for frame_idx, image_path in pbar:
-                pbar.set_description(f"Frame {frame_idx}: {os.path.basename(image_path)}")
-
-                try:
-                    # Utiliser la méthode appropriée selon le type de tracker
-                    if hasattr(tracker, 'process_frame_with_trajectory_check'):
-                        results = tracker.process_frame_with_trajectory_check(
-                            image_path=image_path,
-                            frame_idx=frame_idx,
-                            save_results=True,
-                            output_dir=results_dir
-                        )
-                    else:
-                        results = tracker.process_frame_with_trajectory_check(
-                            image_path=image_path,
-                            frame_idx=frame_idx,
-                            save_results=True,
-                            output_dir=results_dir
-                        )
-
-                    all_results.append(results)
-
-                    # Visualisation optionnelle
-                    if args.save_visualizations and results:
-                        viz_path = os.path.join(viz_dir, f"frame_{frame_idx:06d}.jpg")
-                        visualize_detections(image_path, results, viz_path)
-
-                except Exception as e:
-                    logging.error(f"Erreur traitement frame {frame_idx}: {e}")
-                    continue
-
-        # Création du fichier trajectoires (si pas déjà fait par le tracker avancé)
-        if not hasattr(tracker, 'trajectories'):
-            trajectories_path = os.path.join(args.output_dir, "trajectories.json")
-            create_trajectories_json(results_dir, trajectories_path)
-
-        # Statistiques finales
-        stats = tracker.get_statistics()
-        logging.info("📊 Statistiques finales:")
-        for key, value in stats.items():
-            logging.info(f"   {key}: {value}")
-
-        # Sauvegarde des statistiques
-        stats_path = os.path.join(args.output_dir, "statistics.json")
-        with open(stats_path, 'w') as f:
-            json.dump(stats, f, indent=2)
-
-        logging.info("✅ Traitement terminé avec succès!")
-        logging.info(f"📁 Résultats dans: {args.output_dir}")
-
-        # Résumé des fichiers créés
-        output_files = list(Path(args.output_dir).rglob("*"))
-        logging.info(f"📄 {len(output_files)} fichiers créés")
-
-        # Affichage des fichiers principaux
-        important_files = [
-            "trajectories.json",
-            "identity_memory.json", 
-            "statistics.json"
-        ]
-        
-        logging.info("📋 Fichiers principaux créés:")
-        for filename in important_files:
-            filepath = os.path.join(args.output_dir, filename)
-            if os.path.exists(filepath):
-                logging.info(f"   ✅ {filename}")
-            else:
-                logging.info(f"   ⚠️  {filename} (non créé)")
-
-    except KeyboardInterrupt:
-        logging.info("⚠️ Interruption par l'utilisateur")
-    except Exception as e:
-        logging.error(f"❌ Erreur fatale: {e}", exc_info=True)
-        return 1
-
-    return 0
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Vérification des dépendances au démarrage
+    try:
+        import torch
+        from ultralytics import YOLO
+        import cv2
+        import numpy as np
+
+        print("✅ Toutes les dépendances sont disponibles")
+    except ImportError as e:
+        print(f"❌ Dépendance manquante: {e}")
+        print("💡 Installez les dépendances avec:")
+        print("   pip install torch ultralytics opencv-python numpy scikit-learn")
+        sys.exit(1)
+
+    main()

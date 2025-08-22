@@ -1,630 +1,876 @@
 #!/usr/bin/env python3
 """
-Script Complet - Workflow avec Menu interactif
-Utilise VideoDetectionPlayer pour l'affichage et la génération vidéo
+Menu.py - Interface utilisateur interactive pour le système de ré-identification
+Propose différentes options de traitement et visualisation
+
+Author: Lilian VALIN
+Project: TZ - Person tracking in meeting videos
 """
 
-import subprocess
-import sys
 import os
-import importlib.util
-import random
+import sys
+from pathlib import Path
+import time
+import importlib
 
+# Import des modules du projet
+try:
+    from main import process_video_sequence, play_results, extract_frames_from_video, process_video_file
+    from person_reid_system import PersonTrackingSystem
+    from video_detection_player import VideoDetectionPlayer
+    from setup import SetupManager
+except ImportError as e:
+    print(f"❌ Erreur d'import: {e}")
+    print("💡 Assurez-vous que tous les fichiers sont dans le même dossier")
+    # Continuer quand même pour permettre le setup
+    process_video_sequence = None
+    play_results = None
+    PersonTrackingSystem = None
+    VideoDetectionPlayer = None
 
-# Import du VideoDetectionPlayer
-def import_video_player():
-    """Import du VideoDetectionPlayer depuis video_detection_player.py"""
-    try:
-        if os.path.exists('video_detection_player.py'):
-            from video_detection_player import VideoDetectionPlayer
-            return VideoDetectionPlayer
-        else:
-            print("❌ video_detection_player.py non trouvé - fonctions basiques utilisées")
-            return None
-    except Exception as e:
-        print(f"⚠️ Erreur import VideoDetectionPlayer: {e}")
-        return None
+class PersonReIDMenu:
+    """Menu interactif pour le système de ré-identification."""
 
+    def __init__(self):
+        self.current_images_dir = None
+        self.current_video_file = None
+        self.current_output_dir = None
+        self.current_detections_dir = None
+        self.current_trajectories_file = None
 
-# Fallback functions (simplified versions)
-def create_video_fallback(output_dir, images_dir, output_name="output.mp4"):
-    """Version fallback simple pour créer une vidéo"""
-    import cv2
-    import json
+        # Historique des sessions
+        self.session_history = []
 
-    detection_dir = os.path.join(output_dir, "detections")
-    video_path = os.path.join(output_dir, output_name)
+        # Configuration par défaut
+        self.default_fps = 30
+        self.default_codec = 'mp4v'
+        self.default_max_frames = None
+        self.default_frame_step = 1
 
-    if not os.path.exists(detection_dir):
-        print(f"❌ Dossier détections non trouvé: {detection_dir}")
-        return
+    def clear_screen(self):
+        """Efface l'écran du terminal."""
+        os.system('cls' if os.name == 'nt' else 'clear')
 
-    frames = sorted([f for f in os.listdir(images_dir)
-                     if f.lower().endswith((".jpg", ".png"))])
+    def print_header(self):
+        """Affiche l'en-tête du menu."""
+        print("🎯" + "=" * 70)
+        print("🎯 SYSTÈME DE RÉ-IDENTIFICATION DE PERSONNES - MENU PRINCIPAL")
+        print("🎯" + "=" * 70)
+        print("📊 Pipeline: YOLO V11 → Kalman → NMS → ReID → Tracking")
+        print("🔬 Author: Lilian VALIN | Project: TZ")
+        print("=" * 72)
 
-    if not frames:
-        print("❌ Aucune image trouvée")
-        return
+    def print_current_config(self):
+        """Affiche la configuration actuelle."""
+        print("\n📋 CONFIGURATION ACTUELLE:")
+        print("─" * 40)
+        print(f"📁 Images:      {self.current_images_dir or '❌ Non défini'}")
+        print(f"🎬 Vidéo:       {self.current_video_file or '❌ Non défini'}")
+        print(f"📤 Sortie:      {self.current_output_dir or '❌ Non défini'}")
+        print(f"🎯 Détections:  {self.current_detections_dir or '❌ Auto'}")
+        print(f"📈 Trajectoires: {self.current_trajectories_file or '❌ Auto'}")
+        print(f"🎞️  FPS:         {self.default_fps}")
+        print(f"🔢 Max frames:  {self.default_max_frames or 'Toutes'}")
+        print(f"⏭️  Frame step:  {self.default_frame_step}")
 
-    # Initialiser vidéo
-    first_img = cv2.imread(os.path.join(images_dir, frames[0]))
-    height, width = first_img.shape[:2]
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    out = cv2.VideoWriter(video_path, fourcc, 15.0, (width, height))
+    def main_menu(self):
+        """Affiche le menu principal et gère les choix."""
+        while True:
+            self.clear_screen()
+            self.print_header()
+            self.print_current_config()
 
-    _id_colors = {}
+            print("\n🎮 OPTIONS DISPONIBLES:")
+            print("─" * 30)
+            print("1️⃣  Setup et configuration système")
+            print("2️⃣  Configuration des sources")
+            print("3️⃣  Traitement images/vidéo")
+            print("4️⃣  Visualisation des résultats")
+            print("5️⃣  Pipeline complet (traitement + visualisation)")
+            print("6️⃣  Export vidéo avec détections")
+            print("7️⃣  Analyse et statistiques")
+            print("8️⃣  Gestion des sessions")
+            print("9️⃣  Configuration avancée")
+            print("🔧 D. Diagnostics système")
+            print("❓ H. Aide et documentation")
+            print("🚪 Q. Quitter")
 
-    def get_color(pid):
-        if pid not in _id_colors:
-            _id_colors[pid] = (random.randint(50, 255),
-                               random.randint(50, 255),
-                               random.randint(50, 255))
-        return _id_colors[pid]
+            print("\n" + "─" * 72)
+            choice = input("👉 Votre choix: ").strip().upper()
 
-    for idx, frame_name in enumerate(frames):
-        frame_path = os.path.join(images_dir, frame_name)
-        img = cv2.imread(frame_path)
-
-        json_path = os.path.join(detection_dir, f"frame_{idx:06d}.json")
-        if os.path.exists(json_path):
-            with open(json_path, "r") as f:
-                data = json.load(f)
-
-            for det in data.get("detections", []):
-                pid = det.get("person_id", "?")
-                x1, y1, x2, y2 = map(int, det["boxes_xyxy"])
-                conf = det.get("confidence", 0)
-
-                color = get_color(pid)
-                cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-                cv2.putText(img, f"ID {pid} ({conf:.2f})", (x1, max(y1 - 5, 15)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
-
-        out.write(img)
-
-    out.release()
-    print(f"✅ Vidéo générée: {video_path}")
-
-
-def display_fallback(output_dir, images_dir):
-    """Version fallback simple pour afficher"""
-    import cv2
-    import json
-
-    detection_dir = os.path.join(output_dir, "detections")
-
-    if not os.path.exists(detection_dir):
-        print(f"❌ Dossier détections non trouvé: {detection_dir}")
-        return
-
-    frames = sorted([f for f in os.listdir(images_dir)
-                     if f.lower().endswith((".jpg", ".png"))])
-
-    if not frames:
-        print("❌ Aucune image trouvée")
-        return
-
-    _id_colors = {}
-
-    def get_color(pid):
-        if pid not in _id_colors:
-            _id_colors[pid] = (random.randint(50, 255),
-                               random.randint(50, 255),
-                               random.randint(50, 255))
-        return _id_colors[pid]
-
-    for idx, frame_name in enumerate(frames):
-        frame_path = os.path.join(images_dir, frame_name)
-        img = cv2.imread(frame_path)
-
-        json_path = os.path.join(detection_dir, f"frame_{idx:06d}.json")
-        if os.path.exists(json_path):
-            with open(json_path, "r") as f:
-                data = json.load(f)
-
-            for det in data.get("detections", []):
-                pid = det.get("person_id", "?")
-                x1, y1, x2, y2 = map(int, det["boxes_xyxy"])
-                conf = det.get("confidence", 0)
-
-                color = get_color(pid)
-                cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-                cv2.putText(img, f"ID {pid} ({conf:.2f})", (x1, max(y1 - 5, 15)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
-
-        cv2.imshow("Résultats", img)
-        key = cv2.waitKey(100)  # Plus lent pour fallback
-        if key == 27:  # ESC
-            break
-
-    cv2.destroyAllWindows()
-    print("✅ Affichage terminé")
-
-
-# Commandes prédéfinies
-COMMANDS = {
-    "1": {
-        "name": "Bottom Right (10 frames)",
-        "cmd": [
-            sys.executable, "main.py",
-            "--images_dir", "/Users/lilianvalin/Documents/Projet/TZ/frame_BOTTOM_RIGHT_short",
-            "--output_dir", "results/bottom_right",
-            "--max_frames", "10",
-            "--verbose"
-        ],
-        "images_dir": "/Users/lilianvalin/Documents/Projet/TZ/frame_BOTTOM_RIGHT_short",
-        "output_dir": "results/bottom_right"
-    },
-    "2": {
-        "name": "Up Left (50 frames)",
-        "cmd": [
-            sys.executable, "main.py",
-            "--images_dir", "/Users/lilianvalin/Documents/Projet/TZ/frame_UP_LEFT_short",
-            "--output_dir", "results/up_left",
-            "--max_frames", "50"
-        ],
-        "images_dir": "/Users/lilianvalin/Documents/Projet/TZ/frame_UP_LEFT_short",
-        "output_dir": "results/up_left"
-    },
-    "3": {
-        "name": "Bottom Right complet",
-        "cmd": [
-            sys.executable, "main.py",
-            "--images_dir", "/Users/lilianvalin/Documents/Projet/TZ/frame_BOTTOM_RIGHT",
-            "--output_dir", "results/bottom_right_full"
-        ],
-        "images_dir": "/Users/lilianvalin/Documents/Projet/TZ/frame_BOTTOM_RIGHT",
-        "output_dir": "results/bottom_right_full"
-    },
-    "4": {
-        "name": "Up Left complet",
-        "cmd": [
-            sys.executable, "main.py",
-            "--images_dir", "/Users/lilianvalin/Documents/Projet/TZ/frame_UP_LEFT",
-            "--output_dir", "results/up_left_full"
-        ],
-        "images_dir": "/Users/lilianvalin/Documents/Projet/TZ/frame_UP_LEFT",
-        "output_dir": "results/up_left_full"
-    },
-    "5": {
-        "name": "Test avec 5 frames",
-        "cmd": [
-            sys.executable, "main.py",
-            "--images_dir", "/Users/lilianvalin/Documents/Projet/TZ/frame_UP_LEFT_short",
-            "--output_dir", "results/test",
-            "--max_frames", "5",
-            "--verbose"
-        ],
-        "images_dir": "/Users/lilianvalin/Documents/Projet/TZ/frame_UP_LEFT_short",
-        "output_dir": "results/test"
-    }
-}
-
-
-def create_video_advanced(output_dir, images_dir, VideoDetectionPlayer):
-    """Utilise VideoDetectionPlayer pour créer la vidéo"""
-    detection_dir = os.path.join(output_dir, "detections")
-    trajectories_file = os.path.join(output_dir, "trajectories.json")
-    output_video = os.path.join(output_dir, "tracking_video.mp4")
-
-    # Vérifier que les dossiers existent
-    if not os.path.exists(detection_dir):
-        print(f"❌ Dossier détections non trouvé: {detection_dir}")
-        return
-
-    if not os.path.exists(images_dir):
-        print(f"❌ Dossier images non trouvé: {images_dir}")
-        return
-
-    try:
-        # Créer le player
-        player = VideoDetectionPlayer(
-            detections_dir=detection_dir,
-            trajectories_file=trajectories_file if os.path.exists(trajectories_file) else None
-        )
-
-        # Créer la vidéo
-        print(f"🎬 Création vidéo avec VideoDetectionPlayer...")
-        player.create_output_video(
-            images_dir=images_dir,
-            output_path=output_video,
-            video_fps=25
-        )
-
-    except Exception as e:
-        print(f"❌ Erreur création vidéo: {e}")
-
-
-def display_advanced(output_dir, images_dir, VideoDetectionPlayer):
-    """Utilise VideoDetectionPlayer pour afficher"""
-    detection_dir = os.path.join(output_dir, "detections")
-    trajectories_file = os.path.join(output_dir, "trajectories.json")
-
-    # Vérifier que les dossiers existent
-    if not os.path.exists(detection_dir):
-        print(f"❌ Dossier détections non trouvé: {detection_dir}")
-        return
-
-    if not os.path.exists(images_dir):
-        print(f"❌ Dossier images non trouvé: {images_dir}")
-        return
-
-    try:
-        # Créer le player
-        player = VideoDetectionPlayer(
-            detections_dir=detection_dir,
-            trajectories_file=trajectories_file if os.path.exists(trajectories_file) else None
-        )
-
-        print("🎮 Affichage avec VideoDetectionPlayer...")
-        print("   Contrôles: ESPACE=Play/Pause, A/D=Frame±, T=Trails, B=Bboxes, I=IDs, Q=Quit")
-
-        # Afficher
-        player.play_video_from_images(images_dir)
-
-    except Exception as e:
-        print(f"❌ Erreur affichage: {e}")
-
-
-def display_existing_video(output_dir, VideoDetectionPlayer):
-    """Affiche une vidéo existante avec les détections"""
-    detection_dir = os.path.join(output_dir, "detections")
-    trajectories_file = os.path.join(output_dir, "trajectories.json")
-
-    # Chercher des vidéos existantes
-    video_files = []
-    for ext in ['.mp4', '.avi', '.mov']:
-        video_files.extend([f for f in os.listdir(output_dir) if f.endswith(ext)])
-
-    if not video_files:
-        print("❌ Aucune vidéo trouvée dans le dossier résultats")
-        return
-
-    if len(video_files) == 1:
-        video_path = os.path.join(output_dir, video_files[0])
-    else:
-        print("📹 Vidéos disponibles:")
-        for i, video in enumerate(video_files, 1):
-            print(f"  {i}. {video}")
-
-        try:
-            choice = int(input("Choisir vidéo: "))
-            if 1 <= choice <= len(video_files):
-                video_path = os.path.join(output_dir, video_files[choice - 1])
+            if choice == '1':
+                self.run_setup()
+            elif choice == '2':
+                self.configure_sources()
+            elif choice == '3':
+                self.process_data()
+            elif choice == '4':
+                self.play_only()
+            elif choice == '5':
+                self.process_and_play()
+            elif choice == '6':
+                self.export_video()
+            elif choice == '7':
+                self.analyze_results()
+            elif choice == '8':
+                self.session_management()
+            elif choice == '9':
+                self.advanced_config()
+            elif choice == 'D':
+                self.system_diagnostics()
+            elif choice == 'H':
+                self.show_help()
+            elif choice == 'Q':
+                self.quit_application()
+                break
             else:
-                print("❌ Choix invalide")
-                return
-        except ValueError:
-            print("❌ Choix invalide")
-            return
+                self.show_error("Option invalide. Appuyez sur Entrée pour continuer.")
 
-    try:
-        # Créer le player avec détections
-        player = VideoDetectionPlayer(
-            detections_dir=detection_dir,
-            trajectories_file=trajectories_file if os.path.exists(trajectories_file) else None
-        )
-
-        print(f"🎬 Lecture vidéo: {os.path.basename(video_path)}")
-        print("   Contrôles: ESPACE=Play/Pause, A/D=Frame±, T=Trails, B=Bboxes, I=IDs, Q=Quit")
-
-        # Lire la vidéo
-        player.play_video_from_file(video_path)
-
-    except Exception as e:
-        print(f"❌ Erreur lecture vidéo: {e}")
-
-
-def post_menu(output_dir, images_dir):
-    """Menu pour actions après le tracking"""
-    # Importer VideoDetectionPlayer
-    VideoDetectionPlayer = import_video_player()
-
-    while True:
-        print(f"\n📽️  Actions post-tracking")
+    def run_setup(self):
+        """Lance le setup du système."""
+        self.clear_screen()
+        print("🚀 SETUP ET CONFIGURATION SYSTÈME")
         print("=" * 40)
-        print(f"📁 Résultats: {output_dir}")
-        print(f"🖼️  Images: {images_dir}")
-        print()
 
-        if VideoDetectionPlayer:
-            print("1. 🎬 Générer vidéo (VideoDetectionPlayer)")
-            print("2. 👁 Afficher résultats interactifs (VideoDetectionPlayer)")
-            print("3. 🎯 Générer + Afficher (VideoDetectionPlayer)")
-            print("4. 📺 Lire vidéo existante (VideoDetectionPlayer)")
-        else:
-            print("1. 🎬 Générer vidéo (simple)")
-            print("2. 👁️  Afficher résultats (simple)")
-            print("3. 🎯 Générer + Afficher (simple)")
+        print("Cette option va:")
+        print("1️⃣  Vérifier Python et la structure du projet")
+        print("2️⃣  Installer/vérifier les dépendances")
+        print("3️⃣  Vérifier les modèles YOLO")
+        print("4️⃣  Créer la configuration par défaut")
+        print("5️⃣  Tester le système")
 
-        print("8. 📊 Afficher statistiques")
-        print("9. 📂 Ouvrir dossier résultats")
-        print("0. ↩️  Retour au menu principal")
-
-        choice = input("\nChoix: ").strip()
-
-        if VideoDetectionPlayer:
-            if choice == "1":
-                create_video_advanced(output_dir, images_dir, VideoDetectionPlayer)
-            elif choice == "2":
-                display_advanced(output_dir, images_dir, VideoDetectionPlayer)
-            elif choice == "3":
-                create_video_advanced(output_dir, images_dir, VideoDetectionPlayer)
-                display_advanced(output_dir, images_dir, VideoDetectionPlayer)
-            elif choice == "4":
-                display_existing_video(output_dir, VideoDetectionPlayer)
-        else:
-            if choice == "1":
-                create_video_fallback(output_dir, images_dir)
-            elif choice == "2":
-                display_fallback(output_dir, images_dir)
-            elif choice == "3":
-                create_video_fallback(output_dir, images_dir)
-                display_fallback(output_dir, images_dir)
-
-        if choice == "8":
-            show_statistics(output_dir)
-        elif choice == "9":
-            open_results_folder(output_dir)
-        elif choice == "0":
-            break
-        else:
-            print("❌ Choix invalide")
-
-
-def show_statistics(output_dir):
-    """Affiche les statistiques du tracking"""
-    stats_file = os.path.join(output_dir, "statistics.json")
-    trajectories_file = os.path.join(output_dir, "trajectories.json")
-    detection_dir = os.path.join(output_dir, "detections")
-
-    print(f"\n📊 Statistiques - {output_dir}")
-    print("=" * 50)
-
-    # Statistiques générales
-    if os.path.exists(stats_file):
-        try:
-            import json
-            with open(stats_file, 'r') as f:
-                stats = json.load(f)
-
-            print("📈 Statistiques générales:")
-            for key, value in stats.items():
-                print(f"   {key}: {value}")
-        except Exception as e:
-            print(f"⚠️ Erreur lecture statistiques: {e}")
-
-    # Statistiques trajectoires
-    if os.path.exists(trajectories_file):
-        try:
-            import json
-            with open(trajectories_file, 'r') as f:
-                trajectories = json.load(f)
-
-            print(f"\n🛤️  Trajectoires:")
-            print(f"   Personnes suivies: {len(trajectories)}")
-
-            if trajectories:
-                total_points = sum(len(traj) for traj in trajectories.values())
-                avg_length = total_points / len(trajectories)
-
-                print(f"   Points total: {total_points}")
-                print(f"   Longueur moyenne: {avg_length:.1f}")
-
-                # Top 3 trajectoires les plus longues
-                sorted_trajs = sorted(trajectories.items(),
-                                      key=lambda x: len(x[1]), reverse=True)
-                print(f"   Top 3 plus longues:")
-                for i, (pid, traj) in enumerate(sorted_trajs[:3]):
-                    print(f"     {i + 1}. Personne {pid}: {len(traj)} points")
-
-        except Exception as e:
-            print(f"⚠️ Erreur lecture trajectoires: {e}")
-
-    # Statistiques détections
-    if os.path.exists(detection_dir):
-        detection_files = [f for f in os.listdir(detection_dir) if f.endswith('.json')]
-        print(f"\n🎯 Détections:")
-        print(f"   Frames traitées: {len(detection_files)}")
-
-        if detection_files:
-            # Compter détections moyennes
-            total_detections = 0
-            try:
-                import json
-                for file in detection_files[:10]:  # Sample des 10 premiers
-                    with open(os.path.join(detection_dir, file), 'r') as f:
-                        data = json.load(f)
-                        total_detections += len(data.get('detections', []))
-
-                avg_detections = total_detections / min(10, len(detection_files))
-                print(f"   Détections moyennes/frame: {avg_detections:.1f}")
-
-            except Exception as e:
-                print(f"⚠️ Erreur analyse détections: {e}")
-
-
-def open_results_folder(output_dir):
-    """Ouvre le dossier de résultats dans l'explorateur"""
-    import platform
-    import subprocess
-
-    if not os.path.exists(output_dir):
-        print(f"❌ Dossier non trouvé: {output_dir}")
-        return
-
-    try:
-        system = platform.system()
-        if system == "Darwin":  # macOS
-            subprocess.run(["open", output_dir])
-        elif system == "Windows":
-            subprocess.run(["explorer", output_dir])
-        elif system == "Linux":
-            subprocess.run(["xdg-open", output_dir])
-        else:
-            print(f"📂 Dossier: {os.path.abspath(output_dir)}")
-    except Exception as e:
-        print(f"⚠️ Impossible d'ouvrir le dossier: {e}")
-        print(f"📂 Dossier: {os.path.abspath(output_dir)}")
-
-
-def browse_and_generate_video():
-    """Browse results folders and generate video from selected detection data"""
-    VideoDetectionPlayer = import_video_player()
-
-    if not VideoDetectionPlayer:
-        print("❌ VideoDetectionPlayer requis pour cette fonction")
-        return
-
-    # Lister les dossiers de résultats disponibles
-    results_folders = []
-    if os.path.exists("results"):
-        for item in os.listdir("results"):
-            item_path = os.path.join("results", item)
-            if os.path.isdir(item_path):
-                detection_dir = os.path.join(item_path, "detections")
-                if os.path.exists(detection_dir):
-                    results_folders.append(item_path)
-
-    if not results_folders:
-        print("❌ Aucun dossier résultats avec détections trouvé")
-        return
-
-    # Sélection du dossier
-    print("📁 Dossiers résultats disponibles:")
-    for i, folder in enumerate(results_folders, 1):
-        detection_count = len([f for f in os.listdir(os.path.join(folder, "detections")) if f.endswith('.json')])
-        print(f"  {i}. {os.path.basename(folder)} ({detection_count} frames)")
-
-    try:
-        choice = int(input("Choisir dossier: "))
-        if not (1 <= choice <= len(results_folders)):
-            print("❌ Choix invalide")
+        confirm = input("\n▶️  Lancer le setup? (O/n): ").strip().lower()
+        if confirm == 'n':
             return
-        output_dir = results_folders[choice - 1]
-    except ValueError:
-        print("❌ Choix invalide")
-        return
-
-    # Demander le dossier d'images source
-    images_dir = input("Chemin vers les images source: ").strip()
-    if not os.path.exists(images_dir):
-        print("❌ Dossier images non trouvé")
-        return
-
-    # Générer la vidéo
-    create_video_advanced(output_dir, images_dir, VideoDetectionPlayer)
-
-
-def display_existing_video_standalone():
-    """Affiche une vidéo existante depuis n'importe quel dossier résultats"""
-    VideoDetectionPlayer = import_video_player()
-
-    if not VideoDetectionPlayer:
-        print("❌ VideoDetectionPlayer requis pour cette fonction")
-        return
-
-    # Lister les dossiers de résultats disponibles
-    results_folders = []
-    if os.path.exists("results"):
-        for item in os.listdir("results"):
-            item_path = os.path.join("results", item)
-            if os.path.isdir(item_path):
-                # Vérifier qu'il y a des détections et des vidéos
-                detection_dir = os.path.join(item_path, "detections")
-                if os.path.exists(detection_dir):
-                    video_files = []
-                    for ext in ['.mp4', '.avi', '.mov']:
-                        video_files.extend([f for f in os.listdir(item_path) if f.endswith(ext)])
-                    if video_files:
-                        results_folders.append(item_path)
-
-    if not results_folders:
-        print("❌ Aucun dossier résultats avec vidéos trouvé")
-        return
-
-    # Sélection du dossier
-    if len(results_folders) == 1:
-        output_dir = results_folders[0]
-    else:
-        print("📁 Dossiers résultats disponibles:")
-        for i, folder in enumerate(results_folders, 1):
-            print(f"  {i}. {os.path.basename(folder)}")
 
         try:
-            choice = int(input("Choisir dossier: "))
-            if 1 <= choice <= len(results_folders):
-                output_dir = results_folders[choice - 1]
+            success = SetupManager.setup()
+
+            if success:
+                print("\n✅ Setup terminé avec succès!")
+                print("💡 Vous pouvez maintenant utiliser toutes les fonctionnalités")
+
+                # Recharger les modules après installation
+                try:
+                    global process_video_sequence, play_results, PersonTrackingSystem, VideoDetectionPlayer
+                    from main import process_video_sequence, play_results, extract_frames_from_video, process_video_file
+                    from person_reid_system import PersonTrackingSystem
+                    from video_detection_player import VideoDetectionPlayer
+                    print("🔄 Modules rechargés avec succès")
+                except ImportError as e:
+                    print(f"⚠️  Modules non rechargés: {e}")
+                    print("💡 Redémarrez le menu pour utiliser toutes les fonctionnalités")
             else:
-                print("❌ Choix invalide")
-                return
-        except ValueError:
-            print("❌ Choix invalide")
+                print("\n⚠️  Setup terminé avec des problèmes")
+
+        except KeyboardInterrupt:
+            print("\n⚠️  Setup interrompu par l'utilisateur")
+        except Exception as e:
+            print(f"\n❌ Erreur pendant le setup: {e}")
+
+        self.pause_and_continue()
+
+    def configure_sources(self):
+        """Configuration des sources de données."""
+        self.clear_screen()
+        print("📁 CONFIGURATION DES SOURCES")
+        print("=" * 35)
+
+        print("\n🎯 Type de source:")
+        print("1. Dossier résultats")
+        print("2. Dossier d'images")
+        print("3. Fichier vidéo")
+        print("4. Effacer la configuration")
+
+        choice = input("\n👉 Votre choix (1-4): ").strip()
+
+        if choice == '1':
+            self.configure_output_dir()
+        elif choice == '2':
+            self.configure_images_dir()
+        elif choice == '3':
+            self.configure_video_file()
+        elif choice == '4':
+            self.current_output_dir = None
+            self.current_images_dir = None
+            self.current_video_file = None
+            print("✅ Configuration effacée")
+
+        self.pause_and_continue("Configuration mise à jour!")
+
+    def configure_output_dir(self):
+        """Configure le dossier de résultats."""
+        print("\n📁 Configuration dossier résultats:")
+        print("   💡 Le dossier sera créé dans le répertoire courant")
+
+        while True:
+            path = input("   📂 Nom du dossier de résultats (défaut: results/video_default): ").strip()
+
+            # Utiliser "results" par défaut si rien n'est saisi
+            if not path:
+                path = "results/video_default"
+
+            folder_name = "results/" + os.path.basename(path)
+
+            try:
+                # Créer le dossier dans le répertoire courant
+                os.makedirs(folder_name, exist_ok=True)
+                self.current_output_dir = folder_name
+
+                # Afficher le chemin complet pour confirmation
+                full_path = os.path.abspath(folder_name)
+                print(f"   ✅ Dossier configuré: {folder_name}")
+                print(f"   📍 Chemin complet: {full_path}")
+                break
+
+            except PermissionError:
+                print("   ❌ Permissions insuffisantes pour créer le dossier")
+            except OSError as e:
+                print(f"   ❌ Erreur création dossier: {e}")
+
+    def configure_images_dir(self):
+        """Configure le dossier d'images."""
+        print("\n📁 Configuration dossier d'images:")
+
+        while True:
+            path = input("   📂 Chemin vers les images: ").strip()
+            if not path:
+                break
+            if os.path.exists(path):
+                image_count = self.count_images(path)
+                if image_count > 0:
+                    self.current_images_dir = path
+                    self.current_video_file = None  # Reset vidéo
+                    print(f"   ✅ {image_count} images trouvées")
+                    break
+                else:
+                    print("   ⚠️  Aucune image trouvée dans ce dossier")
+            else:
+                print("   ❌ Dossier inexistant")
+
+    def configure_video_file(self):
+        """Configure le fichier vidéo."""
+        print("\n🎬 Configuration fichier vidéo:")
+
+        while True:
+            path = input("   📹 Chemin vers la vidéo: ").strip()
+            if not path:
+                break
+            if os.path.exists(path):
+                # Vérifier que c'est un fichier vidéo
+                video_extensions = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.flv']
+                if any(path.lower().endswith(ext) for ext in video_extensions):
+                    self.current_video_file = path
+                    self.current_images_dir = None  # Reset images
+                    print(f"   ✅ Fichier vidéo configuré")
+                    break
+                else:
+                    print("   ⚠️  Extension de fichier non reconnue comme vidéo")
+            else:
+                print("   ❌ Fichier inexistant")
+
+    def process_data(self):
+        """Lance le traitement des données."""
+        if not self.check_data_source():
             return
 
-    # Utiliser la fonction existante
-    display_existing_video(output_dir, VideoDetectionPlayer)
+        self.clear_screen()
+        print("🚀 TRAITEMENT DES DONNÉES")
+        print("=" * 30)
 
+        # Afficher la source
+        if self.current_images_dir:
+            print(f"📁 Source: Images dans {self.current_images_dir}")
+        elif self.current_video_file:
+            print(f"🎬 Source: Vidéo {self.current_video_file}")
 
-def menu():
-    """Affiche le menu et exécute la commande choisie."""
-    VideoDetectionPlayer = import_video_player()
+        print(f"📤 Sortie: {self.current_output_dir}")
 
-    print("\n🚀 Menu - Workflow Complet de Tracking")
-    print("=" * 50)
+        # Options de traitement
+        if self.current_video_file:
+            extract_frames = input("\n🎞️  Extraire les frames de la vidéo? (O/n): ").strip().lower() != 'n'
+            if not extract_frames:
+                print("❌ Traitement vidéo nécessite l'extraction de frames")
+                self.pause_and_continue()
+                return
 
-    if VideoDetectionPlayer:
-        print("✅ VideoDetectionPlayer disponible (affichage avancé)")
-    else:
-        print("⚠️  VideoDetectionPlayer non disponible (affichage simple)")
+        confirm = input("\n▶️  Lancer le traitement? (O/n): ").strip().lower()
+        if confirm == 'n':
+            return
 
-    print()
+        print("\n🔄 Traitement en cours...")
+        start_time = time.time()
 
-    for key, config in COMMANDS.items():
-        print(f"{key}. {config['name']}")
+        try:
+            if self.current_video_file:
+                # Traitement vidéo
+                success = process_video_file(
+                    self.current_video_file,
+                    self.current_output_dir,
+                    self.default_max_frames,
+                    self.default_frame_step,
+                    extract_only=False
+                )
 
-    if VideoDetectionPlayer:
-        print("6. 🎬 Générer vidéo depuis résultats existants")
-        print("7. 📺 Lire vidéo existante")
+                if success:
+                    # Mettre à jour le dossier d'images pour la visualisation
+                    self.current_images_dir = os.path.join(self.current_output_dir, "extracted_frames")
+            else:
+                # Traitement images
+                success = process_video_sequence(
+                    self.current_images_dir,
+                    self.current_output_dir,
+                    self.default_max_frames
+                )
 
-    print("q. Quitter")
+            elapsed = time.time() - start_time
 
-    choice = input("\nChoix: ").strip()
-    if choice.lower() == "q":
-        return
+            if success:
+                print(f"\n✅ Traitement terminé en {elapsed:.1f}s")
 
-    if choice == "6" and VideoDetectionPlayer:
-        browse_and_generate_video()
-        return
-    elif choice == "7" and VideoDetectionPlayer:
-        display_existing_video_standalone()
-        return
+                # Mettre à jour les chemins
+                self.current_detections_dir = os.path.join(self.current_output_dir, "detections")
+                self.current_trajectories_file = os.path.join(self.current_output_dir, "trajectories.json")
 
-    if choice in COMMANDS:
-        config = COMMANDS[choice]
-        cmd = config["cmd"]
-        print(f"\n🎯 Exécution: {config['name']}")
-        print(f"📁 Sortie: {config['output_dir']}")
-        print(f"🖼️  Images: {config['images_dir']}")
-        print()
+                # Ajouter à l'historique
+                source = self.current_video_file or self.current_images_dir
+                self.add_to_history("process", source, self.current_output_dir, elapsed)
 
-        # Exécuter la commande
-        result = subprocess.run(cmd)
+                # Proposer la visualisation
+                print("\n🎬 Voulez-vous visualiser les résultats?")
+                play_choice = input("   (O/n): ").strip().lower()
+                if play_choice != 'n':
+                    self.play_results_direct()
+            else:
+                print("\n❌ Erreur pendant le traitement")
 
-        if result.returncode == 0:
-            print("\n✅ Traitement terminé avec succès!")
-            # Menu post-exécution
-            post_menu(config["output_dir"], config["images_dir"])
+        except Exception as e:
+            print(f"\n❌ Erreur: {e}")
+
+        self.pause_and_continue()
+
+    def play_only(self):
+        """Lance uniquement la visualisation."""
+        self.clear_screen()
+        print("🎬 VISUALISATION DES RÉSULTATS")
+        print("=" * 35)
+
+        # Vérifier les prérequis
+        if not self.current_images_dir:
+            print("❌ Dossier d'images non configuré")
+            print("💡 Utilisez l'option 2 pour configurer une source")
+            self.pause_and_continue()
+            return
+
+        # Déterminer le dossier de détections
+        if not self.current_detections_dir:
+            auto_detections = os.path.join(self.current_output_dir, "detections")
+            if os.path.exists(auto_detections):
+                self.current_detections_dir = auto_detections
+            else:
+                print("❌ Dossier de détections non trouvé")
+                print("💡 Lancez d'abord le traitement")
+                self.pause_and_continue()
+                return
+
+        # Déterminer le fichier trajectoires
+        if not self.current_trajectories_file:
+            auto_trajectories = os.path.join(self.current_output_dir, "trajectories.json")
+            if os.path.exists(auto_trajectories):
+                self.current_trajectories_file = auto_trajectories
+
+        print(f"📁 Images: {self.current_images_dir}")
+        print(f"🎯 Détections: {self.current_detections_dir}")
+        print(f"📈 Trajectoires: {self.current_trajectories_file or 'Aucun'}")
+
+        confirm = input("\n▶️  Lancer la visualisation? (O/n): ").strip().lower()
+        if confirm == 'n':
+            return
+
+        self.play_results_direct()
+
+    def process_and_play(self):
+        """Lance traitement puis visualisation."""
+        if not self.check_data_source():
+            return
+
+        self.clear_screen()
+        print("🚀🎬 PIPELINE COMPLET")
+        print("=" * 25)
+
+        print("Cette option va:")
+        print("1️⃣  Traiter les données avec le pipeline complet")
+        print("2️⃣  Lancer automatiquement la visualisation")
+        print("3️⃣  Proposer l'export vidéo")
+
+        confirm = input("\n▶️  Continuer? (O/n): ").strip().lower()
+        if confirm == 'n':
+            return
+
+        # Étape 1: Traitement
+        print("\n🚀 ÉTAPE 1/3: Traitement...")
+        self.process_data()
+
+        # Étape 2: Visualisation
+        if self.current_detections_dir:
+            print("\n🎬 ÉTAPE 2/3: Visualisation...")
+            input("Appuyez sur Entrée pour continuer...")
+            self.play_results_direct()
+
+            # Étape 3: Export
+            print("\n🎞️  ÉTAPE 3/3: Export vidéo (optionnel)")
+            export_choice = input("Créer une vidéo avec détections? (o/N): ").strip().lower()
+            if export_choice == 'o':
+                self.export_video_direct()
+
+    def export_video(self):
+        """Export d'une vidéo avec détections."""
+        if not self.check_requirements_for_export():
+            return
+
+        self.clear_screen()
+        print("🎞️  EXPORT VIDÉO AVEC DÉTECTIONS")
+        print("=" * 40)
+
+        print(f"📁 Source: {self.current_images_dir}")
+        print(f"🎯 Détections: {self.current_detections_dir}")
+
+        # Paramètres d'export
+        output_name = input(f"\n📹 Nom du fichier (défaut: detection_video): ").strip()
+        if not output_name:
+            output_name = "detection_video"
+
+        output_path = os.path.join(self.current_output_dir, f"{output_name}.mp4")
+
+        fps = input(f"🎬 FPS (défaut: {self.default_fps}): ").strip()
+        if fps.isdigit():
+            fps = int(fps)
         else:
-            print(f"\n❌ Erreur lors de l'exécution (code: {result.returncode})")
-    else:
-        print("❌ Choix invalide")
+            fps = self.default_fps
+
+        codec = input(f"🎞️  Codec (défaut: {self.default_codec}): ").strip()
+        if not codec:
+            codec = self.default_codec
+
+        print(f"\n📤 Sortie: {output_path}")
+        print(f"⚙️  Paramètres: {fps} FPS, codec {codec}")
+
+        confirm = input("\n▶️  Créer la vidéo? (O/n): ").strip().lower()
+        if confirm == 'n':
+            return
+
+        self.export_video_with_params(output_path, fps, codec)
+
+    def analyze_results(self):
+        """Analyse et statistiques des résultats."""
+        self.clear_screen()
+        print("📊 ANALYSE ET STATISTIQUES")
+        print("=" * 35)
+
+        if not self.current_output_dir or not os.path.exists(self.current_output_dir):
+            print("❌ Aucun résultat à analyser")
+            self.pause_and_continue()
+            return
+
+        print("Analyse disponible:")
+        print("1️⃣  Informations générales")
+        print("2️⃣  Statistiques des détections")
+        print("3️⃣  Historique des sessions")
+
+        choice = input("\n👉 Votre choix (1-3): ").strip()
+
+        if choice == '1':
+            self.show_general_info()
+        elif choice == '2':
+            self.show_detection_stats()
+        elif choice == '3':
+            self.show_session_history()
+        else:
+            print("Option invalide")
+
+        self.pause_and_continue()
+
+    def session_management(self):
+        """Gestion des sessions et historique."""
+        self.clear_screen()
+        print("📚 GESTION DES SESSIONS")
+        print("=" * 30)
+
+        if not self.session_history:
+            print("📭 Aucune session dans l'historique")
+            self.pause_and_continue()
+            return
+
+        print(f"📜 Historique ({len(self.session_history)} sessions):")
+        print("─" * 50)
+
+        for i, session in enumerate(self.session_history[-10:], 1):
+            print(f"{i:2d}. {session['action']:15} | {session['duration']:6.1f}s | {session['timestamp']}")
+            print(f"    📁 {session['source_dir']}")
+            print(f"    📤 {session['output_dir']}")
+
+        self.pause_and_continue()
+
+    def advanced_config(self):
+        """Configuration avancée."""
+        self.clear_screen()
+        print("🔧 CONFIGURATION AVANCÉE")
+        print("=" * 35)
+
+        print(f"FPS par défaut: {self.default_fps}")
+        new_fps = input("Nouveau FPS (Entrée=garder): ").strip()
+        if new_fps.isdigit():
+            self.default_fps = int(new_fps)
+
+        print(f"Codec par défaut: {self.default_codec}")
+        new_codec = input("Nouveau codec (Entrée=garder): ").strip()
+        if new_codec:
+            self.default_codec = new_codec
+
+        print(f"Max frames: {self.default_max_frames or 'Toutes'}")
+        new_max = input("Nouveau max frames (Entrée=garder): ").strip()
+        if new_max.isdigit():
+            self.default_max_frames = int(new_max)
+        elif new_max.lower() == 'none':
+            self.default_max_frames = None
+
+        print(f"Frame step: {self.default_frame_step}")
+        new_step = input("Nouveau frame step (Entrée=garder): ").strip()
+        if new_step.isdigit() and int(new_step) > 0:
+            self.default_frame_step = int(new_step)
+
+        self.pause_and_continue("Configuration mise à jour!")
+
+    def system_diagnostics(self):
+        """Diagnostics du système."""
+        self.clear_screen()
+        print("🔬 DIAGNOSTICS SYSTÈME")
+        print("=" * 30)
+
+        print("📦 Vérification des dépendances...")
+        self.check_dependencies()
+
+        print("\n🗂️  Vérification des sources...")
+        self.check_sources()
+
+        print("\n📁 Vérification des dossiers...")
+        self.check_folders()
+
+        print("\n🧮 Informations système...")
+        self.show_system_info()
+
+        self.pause_and_continue()
+
+    def show_help(self):
+        """Affiche l'aide et la documentation."""
+        self.clear_screen()
+        print("❓ AIDE ET DOCUMENTATION")
+        print("=" * 35)
+
+        print("🎯 PIPELINE DU SYSTÈME:")
+        print("1. YOLO V11: Détection des personnes")
+        print("2. Kalman: Compensation des personnes manquées")
+        print("3. NMS: Suppression des détections redondantes")
+        print("4. ReID: Extraction d'embeddings pour identification")
+        print("5. Tracking: Assignation d'IDs uniques")
+
+        print("\n🎮 CONTRÔLES DE VISUALISATION:")
+        print("• ESPACE: Play/Pause")
+        print("• A/D: Frame précédente/suivante")
+        print("• T: Afficher/Masquer trajectoires")
+        print("• B: Afficher/Masquer bounding boxes")
+        print("• I: Afficher/Masquer IDs")
+        print("• +/-: Augmenter/Diminuer FPS")
+        print("• R: Redémarrer")
+        print("• Q/ESC: Quitter")
+
+        print("\n📁 STRUCTURE DES FICHIERS:")
+        print("results/")
+        print("├── extracted_frames/        # Frames extraites (si vidéo)")
+        print("├── detections/              # JSON des détections par frame")
+        print("├── trajectories.json        # Trajectoires complètes")
+        print("└── *.mp4                    # Vidéos exportées")
+
+        print("\n💡 CONSEILS D'UTILISATION:")
+        print("• Commencez par l'option 1 pour installer les dépendances")
+        print("• Configurez une source avec l'option 2")
+        print("• Utilisez --max_frame pour des tests rapides")
+        print("• Le frame_step permet d'optimiser le traitement vidéo")
+
+        self.pause_and_continue()
+
+    # Méthodes utilitaires
+
+    def check_data_source(self) -> bool:
+        """Vérifie qu'une source de données est configurée."""
+        if not self.current_images_dir and not self.current_video_file:
+            print("❌ Aucune source de données configurée")
+            print("💡 Utilisez l'option 2 pour configurer une source")
+            self.pause_and_continue()
+            return False
+        return True
+
+    def check_requirements_for_export(self) -> bool:
+        """Vérifie les prérequis pour l'export vidéo."""
+        if not self.current_images_dir:
+            print("❌ Dossier d'images non configuré")
+            self.pause_and_continue()
+            return False
+
+        if not self.current_detections_dir:
+            auto_detections = os.path.join(self.current_output_dir, "detections")
+            if os.path.exists(auto_detections):
+                self.current_detections_dir = auto_detections
+            else:
+                print("❌ Aucune détection trouvée")
+                print("💡 Lancez d'abord le traitement")
+                self.pause_and_continue()
+                return False
+
+        return True
+
+    def count_images(self, directory: str) -> int:
+        """Compte les images dans un dossier."""
+        extensions = ['.jpg', '.jpeg', '.png', '.bmp']
+        count = 0
+        for ext in extensions:
+            count += len(list(Path(directory).glob(f"*{ext}")))
+            count += len(list(Path(directory).glob(f"*{ext.upper()}")))
+        return count
+
+    def play_results_direct(self):
+        """Lance la visualisation directement."""
+        try:
+            if play_results:
+                play_results(
+                    self.current_images_dir,
+                    self.current_output_dir,
+                    self.current_detections_dir,
+                    self.current_trajectories_file
+                )
+            else:
+                print("❌ Module de visualisation non disponible")
+                print("💡 Installez d'abord les dépendances (option 1)")
+        except Exception as e:
+            print(f"❌ Erreur pendant la visualisation: {e}")
+
+    def export_video_direct(self):
+        """Lance l'export vidéo directement."""
+        output_path = os.path.join(self.current_output_dir, "detection_video.mp4")
+        self.export_video_with_params(output_path, self.default_fps, self.default_codec)
+
+    def export_video_with_params(self, output_path: str, fps: int, codec: str):
+        """Export vidéo avec paramètres spécifiés."""
+        try:
+            if VideoDetectionPlayer:
+                player = VideoDetectionPlayer(self.current_detections_dir, self.current_trajectories_file)
+
+                print("\n🚀 Création de la vidéo...")
+                success = player.create_output_video(self.current_images_dir, output_path, fps, codec)
+
+                if success:
+                    print(f"✅ Vidéo créée: {output_path}")
+                else:
+                    print("❌ Erreur pendant la création")
+            else:
+                print("❌ Module d'export non disponible")
+                print("💡 Installez d'abord les dépendances (option 1)")
+        except Exception as e:
+            print(f"❌ Erreur: {e}")
+
+    def add_to_history(self, action: str, source_dir: str, output_dir: str, duration: float):
+        """Ajoute une session à l'historique."""
+        session = {
+            'action': action,
+            'source_dir': source_dir,
+            'output_dir': output_dir,
+            'duration': duration,
+            'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')
+        }
+        self.session_history.append(session)
+
+    def check_dependencies(self):
+        """Vérifie les dépendances."""
+        deps = {
+            'torch': 'PyTorch',
+            'ultralytics': 'YOLO',
+            'cv2': 'OpenCV',
+            'numpy': 'NumPy',
+            'sklearn': 'Scikit-learn'
+        }
+
+        for module, name in deps.items():
+            try:
+                importlib.import_module(module)
+                print(f"✅ {name}")
+            except ImportError:
+                print(f"❌ {name} manquant")
+
+    def check_sources(self):
+        """Vérifie l'état des sources."""
+        print(f"📁 Images: {self.current_images_dir or '❌ Non configuré'}")
+        if self.current_images_dir:
+            if os.path.exists(self.current_images_dir):
+                count = self.count_images(self.current_images_dir)
+                print(f"   ✅ {count} images trouvées")
+            else:
+                print(f"   ❌ Dossier inexistant")
+
+        print(f"🎬 Vidéo: {self.current_video_file or '❌ Non configuré'}")
+        if self.current_video_file:
+            if os.path.exists(self.current_video_file):
+                size = os.path.getsize(self.current_video_file) / (1024 * 1024)  # MB
+                print(f"   ✅ Fichier trouvé ({size:.1f} MB)")
+            else:
+                print(f"   ❌ Fichier inexistant")
+
+    def check_folders(self):
+        """Vérifie l'état des dossiers."""
+        folders = {
+            'Sortie': self.current_output_dir,
+            'Détections': self.current_detections_dir
+        }
+
+        for name, path in folders.items():
+            if path and os.path.exists(path):
+                if name == 'Détections':
+                    # Compter les fichiers JSON
+                    json_files = len(list(Path(path).glob("*.json")))
+                    print(f"✅ {name}: {path} ({json_files} détections)")
+                else:
+                    print(f"✅ {name}: {path}")
+            else:
+                print(f"❌ {name}: {path or 'Non défini'}")
+
+    def show_system_info(self):
+        """Affiche les informations système."""
+        import platform
+        print(f"🖥️  OS: {platform.system()} {platform.release()}")
+        print(f"🐍 Python: {sys.version.split()[0]}")
+        print(f"📂 Répertoire: {os.getcwd()}")
+
+        # Espace disque
+        try:
+            import shutil
+            total, used, free = shutil.disk_usage(os.getcwd())
+            free_gb = free / (1024 ** 3)
+            print(f"💾 Espace libre: {free_gb:.1f} GB")
+        except:
+            pass
+
+    def show_general_info(self):
+        """Affiche les informations générales."""
+        print("\n📊 INFORMATIONS GÉNÉRALES:")
+        print("─" * 30)
+
+        if self.current_output_dir and os.path.exists(self.current_output_dir):
+            # Taille du dossier de sortie
+            total_size = 0
+            for dirpath, dirnames, filenames in os.walk(self.current_output_dir):
+                for filename in filenames:
+                    filepath = os.path.join(dirpath, filename)
+                    try:
+                        total_size += os.path.getsize(filepath)
+                    except:
+                        pass
+
+            size_mb = total_size / (1024 * 1024)
+            print(f"📁 Taille résultats: {size_mb:.1f} MB")
+
+            # Compter les fichiers
+            detections_dir = os.path.join(self.current_output_dir, "detections")
+            if os.path.exists(detections_dir):
+                json_count = len(list(Path(detections_dir).glob("*.json")))
+                print(f"🎯 Détections: {json_count} frames")
+
+        print(f"📈 Sessions: {len(self.session_history)}")
+
+        if self.session_history:
+            total_time = sum(s['duration'] for s in self.session_history)
+            print(f"⏱️  Temps total: {total_time:.1f}s")
+
+    def show_detection_stats(self):
+        """Affiche les statistiques des détections."""
+        print("\n🎯 STATISTIQUES DES DÉTECTIONS:")
+        print("─" * 35)
+
+        detections_dir = os.path.join(self.current_output_dir, "detections")
+        if not os.path.exists(detections_dir):
+            print("❌ Aucune détection trouvée")
+            return
+
+        json_files = list(Path(detections_dir).glob("*.json"))
+        if not json_files:
+            print("❌ Aucun fichier de détection")
+            return
+
+        total_detections = 0
+        total_persons = set()
+
+        try:
+            import json
+            for json_file in json_files[:10]:  # Échantillon pour éviter la lenteur
+                with open(json_file, 'r') as f:
+                    data = json.load(f)
+                    detections = data.get('detections', [])
+                    total_detections += len(detections)
+                    for det in detections:
+                        if 'person_id' in det:
+                            total_persons.add(det['person_id'])
+
+            print(f"📊 Frames analysées: {len(json_files)}")
+            print(f"🎯 Détections totales: {total_detections}")
+            print(f"👥 Personnes uniques: {len(total_persons)}")
+            if len(json_files) > 0:
+                avg_per_frame = total_detections / len(json_files)
+                print(f"📈 Moyenne par frame: {avg_per_frame:.1f}")
+
+        except Exception as e:
+            print(f"❌ Erreur lecture statistiques: {e}")
+
+    def show_session_history(self):
+        """Affiche l'historique détaillé des sessions."""
+        print("\n📚 HISTORIQUE DES SESSIONS:")
+        print("─" * 40)
+
+        if not self.session_history:
+            print("📭 Aucune session enregistrée")
+            return
+
+        for i, session in enumerate(self.session_history, 1):
+            print(f"\n{i}. {session['action'].upper()}")
+            print(f"   📅 {session['timestamp']}")
+            print(f"   📁 Source: {session['source_dir']}")
+            print(f"   📤 Sortie: {session['output_dir']}")
+            print(f"   ⏱️  Durée: {session['duration']:.1f}s")
+
+    def pause_and_continue(self, message: str = "Appuyez sur Entrée pour continuer..."):
+        """Pause avec message."""
+        input(f"\n{message}")
+
+    def show_error(self, message: str):
+        """Affiche un message d'erreur."""
+        print(f"\n❌ {message}")
+        self.pause_and_continue()
+
+    def quit_application(self):
+        """Quitte l'application."""
+        print("\n👋 Merci d'avoir utilisé le système de ré-identification!")
+        print("🎯 À bientôt!")
+
+
+def main():
+    """Point d'entrée principal."""
+    try:
+        menu = PersonReIDMenu()
+        menu.main_menu()
+    except KeyboardInterrupt:
+        print("\n\n🛑 Interruption utilisateur")
+        print("👋 Au revoir!")
+    except Exception as e:
+        print(f"\n❌ Erreur critique: {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    try:
-        menu()
-    except KeyboardInterrupt:
-        print("\n⚠️ Interruption par l'utilisateur")
-    except Exception as e:
-        print(f"\n❌ Erreur: {e}")
+    main()

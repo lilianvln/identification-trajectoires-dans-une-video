@@ -51,7 +51,7 @@ pip install torch torchvision ultralytics opencv-python numpy tqdm scikit-learn 
 📁 Projet/
 ├── 📄 main.py                    # Script principal
 ├── 📄 setup.py                   # Installation automatique
-├── 📄 run_tracking.py             # Interface interactive
+├── 📄 menu.py                    # Interface interactive
 ├── 📄 config.json                # Configuration
 ├── 📄 requirements.txt           # Dépendances
 ├── 📄 models.py                  # Chargement des modèles (optionnel)

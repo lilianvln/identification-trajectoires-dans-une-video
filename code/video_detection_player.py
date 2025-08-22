@@ -11,10 +11,14 @@ import cv2
 import json
 import numpy as np
 import os
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 import argparse
 import time
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+from collections import defaultdict
+
+# Import des modules du projet
+from person_reid_system import PersonTrackingSystem
 
 
 class VideoDetectionPlayer:
@@ -60,6 +64,7 @@ class VideoDetectionPlayer:
         if trajectories_file:
             self._load_trajectories()
 
+    # functions utilies
     def _generate_colors(self) -> Dict[int, Tuple[int, int, int]]:
         """Génère des couleurs uniques pour chaque personne."""
         colors = {}
@@ -81,6 +86,7 @@ class VideoDetectionPlayer:
 
         return colors
 
+    # functions loading
     def _load_detections(self):
         """Charge les détections depuis les fichiers JSON."""
         print("📁 Chargement des détections...")
@@ -113,6 +119,7 @@ class VideoDetectionPlayer:
         except Exception as e:
             print(f"⚠️ Erreur lecture trajectoires: {e}")
 
+    # functions drawing
     def _draw_detection(self, frame: np.ndarray, detection: Dict, frame_idx: int):
         """Dessine une détection sur la frame."""
         try:
@@ -131,7 +138,7 @@ class VideoDetectionPlayer:
             color = self.colors.get(person_id % len(self.colors), (255, 255, 255))
 
             # Style de ligne selon la méthode de détection
-            line_style = 2 if method == 'detection' else 1
+            line_style = 2
             if method == 'kalman_compensation':
                 line_style = 3
                 color = tuple(int(c * 0.7) for c in color)  # Plus sombre
@@ -201,7 +208,7 @@ class VideoDetectionPlayer:
         except Exception as e:
             print(f"⚠️ Erreur dessin détection: {e}")
 
-    def _draw_frame_info(self, frame: np.ndarray, frame_idx: int):
+    def _draw_frame_info(self, frame: np.ndarray, frame_idx: int, save: bool = False):
         """Dessine les informations de la frame."""
         # Info frame
         info_text = f"Frame: {frame_idx}"
@@ -210,17 +217,17 @@ class VideoDetectionPlayer:
 
         # Status de lecture
         status = "▶️ PLAY" if self.is_playing else "⏸️ PAUSE"
-        info_text += f" | {status} | FPS: {self.fps}"
+        info_text += f"| FPS: {self.fps}"
 
         # Background
         (text_width, text_height), baseline = cv2.getTextSize(
-            info_text, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2
+            info_text, cv2.FONT_HERSHEY_SIMPLEX, 0.3, 1
         )
         cv2.rectangle(frame, (10, 10), (text_width + 20, text_height + baseline + 20), (0, 0, 0), -1)
 
         # Texte
         cv2.putText(frame, info_text, (15, text_height + 15),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.3, (255, 255, 255), 1)
 
         # Légende des contrôles
         controls = [
@@ -234,10 +241,12 @@ class VideoDetectionPlayer:
         ]
 
         y_offset = frame.shape[0] - len(controls) * 25 - 10
-        for i, control in enumerate(controls):
-            cv2.putText(frame, control, (15, y_offset + i * 25),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+        if not save:
+            for i, control in enumerate(controls):
+                cv2.putText(frame, control, (15, y_offset + i * 25),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.3, (200, 200, 200), 1)
 
+    # functions main
     def play_video_from_images(self, images_dir: str, window_name: str = "Person Tracking"):
         """
         Lit la vidéo depuis un dossier d'images avec les détections.
@@ -352,104 +361,7 @@ class VideoDetectionPlayer:
         cv2.destroyAllWindows()
         print("🎬 Lecture terminée")
 
-    def play_video_from_file(self, video_path: str, window_name: str = "Person Tracking"):
-        """
-        Lit directement une vidéo avec les détections.
-
-        Args:
-            video_path: Chemin vers le fichier vidéo
-            window_name: Nom de la fenêtre
-        """
-        cap = cv2.VideoCapture(video_path)
-
-        if not cap.isOpened():
-            print(f"❌ Impossible d'ouvrir la vidéo: {video_path}")
-            return
-
-        # Informations vidéo
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        video_fps = cap.get(cv2.CAP_PROP_FPS)
-
-        print(f"🎬 Vidéo: {total_frames} frames à {video_fps:.1f} FPS")
-        print("🎮 Utilisez les contrôles affichés dans la vidéo")
-
-        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
-
-        self.current_frame = 0
-        last_time = time.time()
-
-        while True:
-            # Positionner à la frame courante
-            cap.set(cv2.CAP_PROP_POS_FRAMES, self.current_frame)
-            ret, frame = cap.read()
-
-            if not ret:
-                print("⚠️ Fin de vidéo ou erreur de lecture")
-                break
-
-            # Dessiner les détections
-            if self.current_frame in self.detections:
-                for detection in self.detections[self.current_frame]:
-                    self._draw_detection(frame, detection, self.current_frame)
-
-            # Informations de la frame
-            self._draw_frame_info(frame, self.current_frame)
-
-            # Afficher
-            cv2.imshow(window_name, frame)
-
-            # Gestion du timing
-            if self.is_playing:
-                current_time = time.time()
-                elapsed = current_time - last_time
-                if elapsed >= (self.frame_delay / 1000.0):
-                    self.current_frame += 1
-                    last_time = current_time
-
-                    # Boucle à la fin
-                    if self.current_frame >= total_frames:
-                        self.current_frame = 0
-                        self.trails.clear()
-
-            # Gestion des événements (même que pour les images)
-            key = cv2.waitKey(1) & 0xFF
-
-            if key == ord(' '):
-                self.is_playing = not self.is_playing
-                last_time = time.time()
-            elif key == ord('a') or key == ord('A'):
-                self.current_frame = max(0, self.current_frame - 1)
-                self.is_playing = False
-            elif key == ord('d') or key == ord('D'):
-                self.current_frame = min(total_frames - 1, self.current_frame + 1)
-                self.is_playing = False
-            elif key == ord('t') or key == ord('T'):
-                self.show_trails = not self.show_trails
-                if not self.show_trails:
-                    self.trails.clear()
-            elif key == ord('b') or key == ord('B'):
-                self.show_bboxes = not self.show_bboxes
-            elif key == ord('i') or key == ord('I'):
-                self.show_ids = not self.show_ids
-            elif key == ord('+') or key == ord('='):
-                self.fps = min(60, self.fps + 5)
-                self.frame_delay = int(1000 / self.fps)
-            elif key == ord('-') or key == ord('_'):
-                self.fps = max(1, self.fps - 5)
-                self.frame_delay = int(1000 / self.fps)
-            elif key == ord('r') or key == ord('R'):
-                self.current_frame = 0
-                self.trails.clear()
-                self.is_playing = False
-            elif key == ord('q') or key == ord('Q') or key == 27:
-                break
-
-        cap.release()
-        cv2.destroyAllWindows()
-        print("🎬 Lecture terminée")
-
-    def create_output_video(self, images_dir: str, output_path: str,
-                            video_fps: int = 30, video_codec: str = 'mp4v'):
+    def create_output_video(self, images_dir: str, output_path: str, video_fps: int = 30, video_codec: str = 'mp4v'):
         """
         Crée une vidéo de sortie avec les détections.
 
@@ -457,7 +369,7 @@ class VideoDetectionPlayer:
             images_dir: Dossier d'images source
             output_path: Chemin de la vidéo de sortie
             video_fps: FPS de la vidéo de sortie
-            video_codec: Codec vidéo
+            video_codec: Codec vidéo ('mp4v', 'XVID', 'H264', etc.)
         """
         # Récupérer les images
         image_files = []
@@ -470,79 +382,62 @@ class VideoDetectionPlayer:
 
         if not image_files:
             print(f"❌ Aucune image trouvée dans {images_dir}")
-            return
+            return False
 
         # Lire la première image pour obtenir les dimensions
         first_frame = cv2.imread(str(image_files[0]))
+        if first_frame is None:
+            print(f"❌ Impossible de lire la première image: {image_files[0]}")
+            return False
+
         height, width = first_frame.shape[:2]
 
         # Créer le writer vidéo
         fourcc = cv2.VideoWriter_fourcc(*video_codec)
         out = cv2.VideoWriter(output_path, fourcc, video_fps, (width, height))
 
+        if not out.isOpened():
+            print(f"❌ Impossible de créer la vidéo: {output_path}")
+            return False
+
         print(f"🎬 Création vidéo: {len(image_files)} frames → {output_path}")
+        print(f"   Résolution: {width}x{height}")
+        print(f"   FPS: {video_fps}")
+        print(f"   Codec: {video_codec}")
 
-        # Traiter chaque frame
-        for frame_idx, image_path in enumerate(image_files):
-            frame = cv2.imread(str(image_path))
+        try:
+            # Traiter chaque frame
+            for frame_idx, image_path in enumerate(image_files):
+                frame = cv2.imread(str(image_path))
 
-            if frame is None:
-                continue
+                if frame is None:
+                    print(f"⚠️ Image corrompue ignorée: {image_path}")
+                    continue
 
-            # Dessiner les détections
-            if frame_idx in self.detections:
-                for detection in self.detections[frame_idx]:
-                    self._draw_detection(frame, detection, frame_idx)
+                # Dessiner les détections
+                if frame_idx in self.detections:
+                    for detection in self.detections[frame_idx]:
+                        self._draw_detection(frame, detection, frame_idx)
 
-            # Informations de la frame
-            self._draw_frame_info(frame, frame_idx)
+                # Informations de la frame
+                self._draw_frame_info(frame, frame_idx, save=True)
 
-            # Écrire la frame
-            out.write(frame)
+                # Écrire la frame
+                out.write(frame)
 
-            # Progress
-            if frame_idx % 10 == 0:
-                print(f"   Frame {frame_idx}/{len(image_files)}")
+                # Progress
+                if frame_idx % 50 == 0 or frame_idx == len(image_files) - 1:
+                    progress = (frame_idx + 1) / len(image_files) * 100
+                    print(f"   Progress: {progress:.1f}% ({frame_idx + 1}/{len(image_files)})")
 
-        out.release()
-        print(f"✅ Vidéo créée: {output_path}")
+            out.release()
+            print(f"✅ Vidéo créée avec succès: {output_path}")
+            return True
 
-
-def main():
-    """Fonction principale avec interface en ligne de commande."""
-    parser = argparse.ArgumentParser(description="Lecteur vidéo avec détections")
-
-    parser.add_argument("--detections_dir", required=True,
-                        help="Dossier contenant les JSON de détections")
-    parser.add_argument("--images_dir",
-                        help="Dossier contenant les images")
-    parser.add_argument("--video",
-                        help="Fichier vidéo à lire")
-    parser.add_argument("--trajectories",
-                        help="Fichier trajectories.json")
-    parser.add_argument("--output_video",
-                        help="Créer une vidéo de sortie")
-    parser.add_argument("--fps", type=int, default=25,
-                        help="FPS de lecture")
-
-    args = parser.parse_args()
-
-    # Créer le lecteur
-    player = VideoDetectionPlayer(args.detections_dir, args.trajectories)
-    player.fps = args.fps
-
-    if args.output_video and args.images_dir:
-        # Mode création de vidéo
-        player.create_output_video(args.images_dir, args.output_video)
-    elif args.images_dir:
-        # Mode lecture depuis images
-        player.play_video_from_images(args.images_dir)
-    elif args.video:
-        # Mode lecture depuis vidéo
-        player.play_video_from_file(args.video)
-    else:
-        print("❌ Spécifiez --images_dir ou --video")
-
-
-if __name__ == "__main__":
-    main()
+        except Exception as e:
+            print(f"❌ Erreur lors de la création: {e}")
+            out.release()
+            # Nettoyer le fichier partiellement créé
+            if os.path.exists(output_path):
+                os.remove(output_path)
+            return False
